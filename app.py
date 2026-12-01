@@ -4,6 +4,8 @@ import hashlib
 import json
 import logging
 import threading
+import time
+from contextlib import contextmanager
 from urllib.parse import parse_qsl
 
 import psycopg2
@@ -20,13 +22,22 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 WEBAPP_URL = os.environ["WEBAPP_URL"].rstrip("/")
 OWNER_TELEGRAM_ID = os.environ.get("OWNER_TELEGRAM_ID", "").strip()
 
-app = Flask(__name__, static_folder="webapp")
+server = Flask(__name__, static_folder="webapp")
 
+@contextmanager
 def db():
-    return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+    conn = psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def init_db():
-    # Beta tables are deliberately isolated; no old tables are modified or deleted.
+    # Isolated beta tables; the existing bot tables are not modified.
     with db() as conn:
         with conn.cursor() as cur:
             cur.execute("""
@@ -57,14 +68,10 @@ def validate_init_data(init_data: str):
         return None
     values = dict(parse_qsl(init_data, keep_blank_values=True))
     received_hash = values.pop("hash", None)
-    if not received_hash:
-        return None
-    auth_date = values.get("auth_date")
-    if not auth_date:
+    if not received_hash or not values.get("auth_date"):
         return None
     try:
-        import time
-        if abs(time.time() - int(auth_date)) > 86400:
+        if abs(time.time() - int(values["auth_date"])) > 86400:
             return None
     except (TypeError, ValueError):
         return None
@@ -75,10 +82,9 @@ def validate_init_data(init_data: str):
     if not hmac.compare_digest(calculated, received_hash):
         return None
     try:
-        user = json.loads(values["user"])
+        return json.loads(values["user"])
     except (KeyError, json.JSONDecodeError):
         return None
-    return user
 
 def owner_from_request():
     user = validate_init_data(request.headers.get("X-Telegram-Init-Data", ""))
@@ -86,22 +92,22 @@ def owner_from_request():
         return None
     return user
 
-@app.get("/")
+@server.get("/")
 def index():
     return send_from_directory("webapp", "index.html")
 
-@app.get("/health")
+@server.get("/health")
 def health():
     return jsonify({"status": "GUESS ARENA BETA OK"})
 
-@app.post("/api/session")
+@server.post("/api/session")
 def session():
     user = owner_from_request()
     if not user:
-        return jsonify({"error": "هذا الإصدار التجريبي خاص بصاحبه فقط"}), 403
-    first = (user.get("first_name") or "").strip()
-    last = (user.get("last_name") or "").strip()
-    display_name = (first + " " + last).strip() or "Player"
+        return jsonify({"error": "هذه النسخة التجريبية خاصة بصاحبها فقط"}), 403
+    display_name = " ".join(
+        part for part in [user.get("first_name", ""), user.get("last_name", "")] if part
+    ).strip() or "Player"
     with db() as conn:
         with conn.cursor() as cur:
             cur.execute("""
@@ -119,30 +125,36 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if not OWNER_TELEGRAM_ID:
         await update.message.reply_text(
-            f"تم تشغيل بوت GUESS ARENA BETA.\nرقم حسابك في تلجرام: {uid}\n"
-            "انسخ الرقم وضعه في Render داخل متغير OWNER_TELEGRAM_ID، ثم أعد النشر."
+            "تم تشغيل GUESS ARENA BETA.\n"
+            f"رقم حسابك في تلجرام: {uid}\n\n"
+            "ضع هذا الرقم في Render كمتغير OWNER_TELEGRAM_ID ثم أعد النشر."
         )
         return
     if not is_owner(uid):
-        await update.message.reply_text("هذه نسخة تجريبية خاصة ومغلقة حاليًا.")
+        await update.message.reply_text("هذه النسخة التجريبية خاصة بصاحبها فقط.")
         return
     keyboard = [[InlineKeyboardButton(
         "🎮 دخول GUESS ARENA BETA",
         web_app=WebAppInfo(url=WEBAPP_URL)
     )]]
     await update.message.reply_text(
-        "أهلًا بك في النسخة التجريبية الخاصة! جاهز تدخل الساحة؟",
+        "أهلًا بك في النسخة التجريبية الخاصة! اضغط للدخول إلى الساحة.",
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
 
-def run_bot():
+def run_web_server():
+    port = int(os.environ.get("PORT", "10000"))
+    server.run(host="0.0.0.0", port=port, use_reloader=False)
+
+def main():
+    init_db()
+    # Flask runs in a worker thread; Telegram polling stays on the main thread
+    # so python-telegram-bot can install and handle its signal handlers correctly.
+    threading.Thread(target=run_web_server, daemon=True).start()
     bot_app = Application.builder().token(BOT_TOKEN).build()
     bot_app.add_handler(CommandHandler("start", start))
-    log.info("Starting Telegram polling")
+    log.info("Starting GUESS ARENA BETA bot polling")
     bot_app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
-    init_db()
-    threading.Thread(target=run_bot, daemon=True).start()
-    port = int(os.environ.get("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port)
+    main()
