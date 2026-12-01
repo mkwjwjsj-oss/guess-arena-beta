@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#09070f">
+<title>GUESS ARENA BETA</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#08060d;--panel:#171121;--line:#493267;--purple:#9333ea;--gold:#e7c978;--muted:#b9abc9}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% 0,#321650 0,#100b1b 42%,var(--bg) 100%);color:#fff;font-family:system-ui,-apple-system,sans-serif}
+.wrap{max-width:520px;margin:auto;padding:20px 16px 38px}.logo{text-align:center;margin:12px 0 22px}.logo h1{font-size:30px;letter-spacing:1px;margin:0;color:#eadcff;text-shadow:0 0 22px #a855f7}.beta{display:inline-block;margin-top:6px;padding:4px 15px;border:1px solid #d7b66a;border-radius:20px;color:var(--gold);letter-spacing:4px;font-size:11px}
+.panel{background:linear-gradient(145deg,#1b1426,#120e19);border:1px solid var(--line);border-radius:22px;padding:18px;box-shadow:0 12px 40px #0008;margin-bottom:14px}.welcome{font-size:19px;font-weight:800;margin:0 0 5px}.muted{color:var(--muted);font-size:13px;line-height:1.7}.status{margin-top:13px;padding:11px;border-radius:13px;background:#241a31;color:#e0cafa;font-size:13px;line-height:1.6;min-height:43px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0}.stat{background:#171121;border:1px solid #39264e;border-radius:16px;padding:12px;text-align:center}.stat strong{display:block;color:var(--gold);font-size:23px}.stat span{font-size:12px;color:var(--muted)}
+.game-title{font-size:18px;font-weight:800;margin:0 0 5px}.attempts{display:flex;gap:6px;margin:15px 0}.dot{height:7px;flex:1;border-radius:9px;background:#493267}.dot.used{background:var(--gold)}.number-input{width:100%;padding:16px;border-radius:14px;border:1px solid #62438a;background:#0e0a15;color:#fff;text-align:center;font-size:25px;font-weight:800;outline:none}.number-input:focus{border-color:#c084fc;box-shadow:0 0 0 3px #9333ea33}
+.btn{width:100%;border:0;border-radius:14px;padding:14px;margin-top:10px;background:linear-gradient(100deg,#7c3aed,#a855f7);color:white;font-size:15px;font-weight:800}.btn:disabled{opacity:.45}.btn.secondary{background:#2a2037;border:1px solid #65458a}.hint{text-align:center;font-size:15px;font-weight:700;min-height:26px;margin-top:12px;color:#e7d5ff}.small{text-align:center;color:var(--muted);font-size:12px;margin-top:9px}#error{color:#ff9b9b;margin-top:10px;font-size:13px;white-space:pre-wrap}.hidden{display:none!important}
+</style>
+</head>
+<body>
+<main class="wrap">
+<header class="logo"><h1>GUESS ARENA</h1><div class="beta">BETA</div></header>
+<section class="panel">
+<p class="welcome" id="hello">أهلًا بك في الساحة</p>
+<div class="muted">اختبر حظك وذكاءك! خمن الرقم السري من 1 إلى 100 خلال 6 محاولات.</div>
+<div class="status" id="status">جارٍ التحقق من حساب تلجرام...</div>
+</section>
+<section class="stats">
+<div class="stat"><strong id="points">0</strong><span>النقاط التجريبية</span></div>
+<div class="stat"><strong id="xp">0</strong><span>الخبرة</span></div>
+</section>
+<section class="panel" id="gamePanel">
+<p class="game-title">🎯 ساحة التخمين</p>
+<div class="muted">اختر رقمًا من 1 إلى 100. كلما احتجت محاولات أقل، حصلت على نقاط أكثر!</div>
+<div class="attempts" id="attemptDots"><i class="dot"></i><i class="dot"></i><i class="dot"></i><i class="dot"></i><i class="dot"></i><i class="dot"></i></div>
+<input class="number-input" id="guess" type="number" min="1" max="100" inputmode="numeric" placeholder="اكتب رقمك هنا" disabled>
+<button class="btn" id="guessBtn" disabled>تأكيد التخمين</button>
+<div class="hint" id="hint">ابدأ الجولة لتجربة حظك</div>
+<div class="small" id="remaining">المحاولات المتبقية: 6</div>
+<button class="btn secondary" id="newGameBtn" disabled>🎮 ابدأ جولة جديدة</button>
+<div id="error"></div>
+</section>
+<div class="small">GUESS ARENA • نسخة تجريبية خاصة</div>
+</main>
+<script>
+const tg=window.Telegram&&window.Telegram.WebApp;
+const $=id=>document.getElementById(id);
+let gameActive=false, attempts=0, busy=false;
+function setStats(points,xp){$('points').textContent=points;$('xp').textContent=xp;}
+function setAttempts(n){attempts=n;[...$('attemptDots').children].forEach((d,i)=>d.classList.toggle('used',i<n));$('remaining').textContent='المحاولات المتبقية: '+(6-n);}
+function setGameEnabled(enabled){$('guess').disabled=!enabled;$('guessBtn').disabled=!enabled;$('newGameBtn').disabled=enabled;gameActive=enabled;}
+async function api(path,body={}){
+ const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg.initData},body:JSON.stringify(body)});
+ const data=await res.json();if(!res.ok)throw new Error(data.error||'حدث خطأ في الاتصال');return data;
+}
+async function startGame(){
+ if(busy)return;busy=true;$('error').textContent='';$('newGameBtn').disabled=true;
+ try{const d=await api('/api/game/start');setAttempts(d.attempts||0);$('hint').textContent=d.resumed?'تم استكمال جولتك السابقة':'تم تجهيز رقم سري جديد!';$('guess').value='';setGameEnabled(true);$('guess').focus();}
+ catch(e){$('error').textContent=e.message;$('newGameBtn').disabled=false;}
+ finally{busy=false;}
+}
+async function submitGuess(){
+ if(busy||!gameActive)return;const value=Number($('guess').value);
+ if(!Number.isInteger(value)||value<1||value>100){$('hint').textContent='اكتب رقمًا صحيحًا من 1 إلى 100';return;}
+ busy=true;$('guessBtn').disabled=true;$('error').textContent='';
+ try{
+  const d=await api('/api/game/guess',{guess:value});setAttempts(d.attempts);$('hint').textContent=d.message;setStats(d.points,d.xp);
+  if(d.won){$('hint').textContent+=' +' + d.points_earned+' نقطة، +' +d.xp_earned+' خبرة';setGameEnabled(false);$('newGameBtn').disabled=false;}
+  else if(d.lost){setGameEnabled(false);$('newGameBtn').disabled=false;}
+  else{$('guess').value='';$('guess').focus();$('guessBtn').disabled=false;}
+ }catch(e){$('error').textContent=e.message;$('guessBtn').disabled=false;}
+ finally{busy=false;}
+}
+$('guessBtn').addEventListener('click',submitGuess);$('newGameBtn').addEventListener('click',startGame);
+$('guess').addEventListener('keydown',e=>{if(e.key==='Enter')submitGuess();});
+(async function(){
+ if(!tg||!tg.initData){$('status').textContent='افتح اللعبة من زر البوت داخل تلجرام.';return;}
+ tg.ready();tg.expand();
+ try{const d=await api('/api/session');const p=d.profile;$('hello').textContent='أهلًا، '+p.display_name;$('status').textContent='تم تسجيل الدخول بنجاح. حسابك التجريبي جاهز.';setStats(p.points,p.xp);$('newGameBtn').disabled=false;}
+ catch(e){$('status').textContent='تعذر فتح الجلسة.';$('error').textContent=e.message;}
+})();
+</script>
+</body>
+</html>
