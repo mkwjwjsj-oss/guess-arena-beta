@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#09070f">
+  <title>GUESS ARENA BETA</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    *{box-sizing:border-box} body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% 0,#29134b 0,#100b1b 42%,#07060b 100%);color:#fff;font-family:system-ui,-apple-system,sans-serif}
+    .wrap{max-width:520px;margin:auto;padding:28px 18px 40px}.logo{text-align:center;margin:28px 0 34px}
+    .logo h1{font-size:34px;letter-spacing:1px;margin:0;color:#e7d5ff;text-shadow:0 0 22px #a855f7}
+    .beta{display:inline-block;margin-top:8px;padding:5px 18px;border:1px solid #d7b66a;border-radius:20px;color:#e8c978;letter-spacing:4px;font-size:12px}
+    .panel{background:#171121;border:1px solid #493267;border-radius:22px;padding:20px;box-shadow:0 12px 40px #0008}
+    .welcome{font-size:20px;font-weight:700;margin:0 0 8px}.muted{color:#b9abc9;font-size:14px;line-height:1.7}
+    .status{margin-top:16px;padding:12px;border-radius:14px;background:#241a31;color:#d8c5ef;font-size:13px}
+    .btn{width:100%;border:0;border-radius:15px;padding:15px;margin-top:12px;background:linear-gradient(100deg,#7c3aed,#a855f7);color:white;font-size:16px;font-weight:700}
+    .stats{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}.stat{background:#171121;border:1px solid #39264e;border-radius:16px;padding:15px;text-align:center}
+    .stat strong{display:block;color:#e7c978;font-size:23px}.stat span{font-size:12px;color:#b9abc9}
+    #error{color:#ff9b9b;margin-top:14px;font-size:13px;white-space:pre-wrap}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="logo">
+      <h1>GUESS ARENA</h1><div class="beta">BETA</div>
+    </header>
+    <section class="panel">
+      <p class="welcome" id="hello">أهلًا بك في الساحة</p>
+      <div class="muted">هذه النسخة التجريبية الخاصة. نختبر فيها الواجهة والحساب قبل تفعيل المباريات.</div>
+      <div class="status" id="status">جارٍ التحقق من حساب تلجرام...</div>
+      <button class="btn" onclick="Telegram.WebApp.close()">العودة إلى البوت</button>
+      <div id="error"></div>
+    </section>
+    <section class="stats">
+      <div class="stat"><strong id="points">0</strong><span>النقاط التجريبية</span></div>
+      <div class="stat"><strong id="xp">0</strong><span>الخبرة</span></div>
+    </section>
+  </main>
+<script>
+(async function(){
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const status = document.getElementById("status");
+  const error = document.getElementById("error");
+  if(!tg || !tg.initData){
+    status.textContent = "افتح اللعبة من زر البوت داخل تلجرام.";
+    return;
+  }
+  tg.ready(); tg.expand();
+  try {
+    const response = await fetch("/api/session", {
+      method:"POST",
+      headers:{"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},
+      body:"{}"
+    });
+    const data = await response.json();
+    if(!response.ok) throw new Error(data.error || "تعذر تسجيل الدخول");
+    const p = data.profile;
+    document.getElementById("hello").textContent = "أهلًا، " + p.display_name;
+    document.getElementById("points").textContent = p.points;
+    document.getElementById("xp").textContent = p.xp;
+    status.textContent = "تم تسجيل الدخول بنجاح. حسابك التجريبي جاهز.";
+  } catch(e) {
+    status.textContent = "تعذر فتح الجلسة.";
+    error.textContent = e.message;
+  }
+})();
+</script>
+</body>
+</html>
