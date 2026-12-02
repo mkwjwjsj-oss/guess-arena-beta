@@ -124,12 +124,31 @@ def init_db():
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""",
         "CREATE INDEX IF NOT EXISTS beta_history_player_idx ON beta_match_history(telegram_id, created_at DESC)",
-        "CREATE INDEX IF NOT EXISTS beta_challenges_players_idx ON beta_challenges(player_one, player_two, created_at DESC)",
     ]
     with DB_LOCK, db() as conn, conn.cursor() as cur:
         for sql in statements:
             cur.execute(sql)
-        # Seed stable shop items; ON CONFLICT preserves any existing custom changes.
+
+        # Add columns safely for installations that already have an older
+        # beta_challenges table. Existing rows and other tables are preserved.
+        challenge_columns = [
+            "player_one BIGINT",
+            "player_two BIGINT",
+            "status TEXT NOT NULL DEFAULT 'pending'",
+            "secret_number INTEGER",
+            "current_turn BIGINT",
+            "player_one_attempts INTEGER NOT NULL DEFAULT 0",
+            "player_two_attempts INTEGER NOT NULL DEFAULT 0",
+            "deadline TIMESTAMPTZ",
+            "winner BIGINT",
+            "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+            "finished_at TIMESTAMPTZ",
+        ]
+        for column in challenge_columns:
+            cur.execute(f"ALTER TABLE beta_challenges ADD COLUMN IF NOT EXISTS {column}")
+        cur.execute("""CREATE INDEX IF NOT EXISTS beta_challenges_players_idx
+                       ON beta_challenges(player_one, player_two, created_at DESC)""")
+
         items = [
             ("points_x2", "مضاعفة النقاط", "مضاعفة نقاط الفوز في المباراة الفردية القادمة", 75, 0, 1),
             ("xp_x2", "مضاعفة الخبرة", "مضاعفة خبرة المباراة الفردية القادمة", 75, 0, 1),
@@ -139,7 +158,6 @@ def init_db():
         for item in items:
             cur.execute("""INSERT INTO beta_shop_items(id,name,description,price,duration_hours,uses)
                            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""", item)
-        # Migrate old one-slot approvals without deleting the legacy table.
         cur.execute("""INSERT INTO beta_access(telegram_id,username,status,requested_at)
                        SELECT telegram_id, username, COALESCE(status,'pending'), COALESCE(created_at,NOW())
                        FROM beta_friend_access
@@ -240,7 +258,6 @@ def health():
 def session():
     user, row, response = auth()
     if response:
-        # Return profile/approval state for the owner and pending users.
         raw_user, error = get_user()
         if error:
             return fail(error, 401)
@@ -444,7 +461,7 @@ def challenge_create():
         if not target:
             return fail("لم يتم العثور على اللاعب. يجب أن يكون قد فتح النسخة التجريبية.")
         opponent = int(target["telegram_id"])
-        cur.execute("""SELECT status FROM beta_access WHERE telegram_id=%s""", (opponent,))
+        cur.execute("SELECT status FROM beta_access WHERE telegram_id=%s", (opponent,))
         access = cur.fetchone()
         if not access or access["status"] != "approved":
             return fail("صديقك لم يحصل على موافقة الدخول بعد.")
@@ -529,16 +546,20 @@ def challenge_guess():
         won = guess == target
         other = int(ch["player_two"] if uid == int(ch["player_one"]) else ch["player_one"])
         if won:
-            cur.execute("""UPDATE beta_challenges SET status='finished',winner=%s,
-                           finished_at=NOW() WHERE id=%s""", (uid,ch["id"]))
+            cur.execute(
+                f"""UPDATE beta_challenges SET status='finished',winner=%s,
+                    finished_at=NOW(),{attempts_col}=%s WHERE id=%s""",
+                (uid, attempts, ch["id"])
+            )
             cur.execute("UPDATE beta_profiles SET points=points+13,xp=xp+100 WHERE telegram_id=%s", (uid,))
             record_history(cur, uid, "friends", other, "win", 13, 100, {"challenge_id": int(ch["id"])})
-            cur.execute("UPDATE beta_profiles SET points=points,xp=xp WHERE telegram_id=%s", (other,))
             record_history(cur, other, "friends", uid, "loss", 0, 0, {"challenge_id": int(ch["id"])})
         elif attempts >= 6:
-            cur.execute("""UPDATE beta_challenges SET status='finished',winner=%s,
-                           finished_at=NOW(),%s=%s WHERE id=%s""",
-                        (other, attempts_col, attempts, ch["id"]))
+            cur.execute(
+                f"""UPDATE beta_challenges SET status='finished',winner=%s,
+                    finished_at=NOW(),{attempts_col}=%s WHERE id=%s""",
+                (other, attempts, ch["id"])
+            )
             cur.execute("UPDATE beta_profiles SET points=points+13,xp=xp+100 WHERE telegram_id=%s", (other,))
             record_history(cur, other, "friends", uid, "win", 13, 100, {"challenge_id": int(ch["id"])})
             record_history(cur, uid, "friends", other, "loss", 0, 0, {"challenge_id": int(ch["id"])})
@@ -556,7 +577,7 @@ def admin_requests():
     if response:
         return response
     with db() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT * FROM beta_access WHERE status='pending' ORDER BY requested_at""")
+        cur.execute("SELECT * FROM beta_access WHERE status='pending' ORDER BY requested_at")
         rows = cur.fetchall()
     return jsonify({"ok": True, "requests": [dict(r) for r in rows]})
 
@@ -783,7 +804,6 @@ def inventory_use():
             return fail("العنصر غير موجود أو انتهت صلاحيته.")
         if item["item_id"] not in ("points_x2","xp_x2","hint","smart_hint"):
             return fail("هذا العنصر غير قابل للاستخدام حاليًا.")
-        # Mark as used. Effects are consumed by the next solo game via a pending-use row.
         cur.execute("""UPDATE beta_inventory SET uses_remaining=GREATEST(uses_remaining-1,0),
                        quantity=CASE WHEN uses_remaining<=1 THEN 0 ELSE quantity END WHERE id=%s""", (inv_id,))
         cur.execute("""CREATE TABLE IF NOT EXISTS beta_pending_boosts(
