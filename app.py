@@ -1,14 +1,11 @@
-
 import os
-import asyncio
+import json
+import time
 import hmac
 import hashlib
-import json
 import logging
-import secrets
 import threading
-import time
-from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl
 
 import psycopg2
@@ -22,1287 +19,1013 @@ log = logging.getLogger("guess-arena-beta")
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
-WEBAPP_URL = os.environ["WEBAPP_URL"].rstrip("/")
-OWNER_TELEGRAM_ID = os.environ.get("OWNER_TELEGRAM_ID", "").strip()
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "").rstrip("/")
+OWNER_ID = int(os.environ.get("OWNER_TELEGRAM_ID", "0"))
+PORT = int(os.environ.get("PORT", "10000"))
+BOT_NAME = "GUESS ARENA BETA"
 
-server = Flask(__name__, static_folder="webapp")
-
-POINTS_BY_ATTEMPT = [10, 8, 6, 4, 2, 1]
-XP_BY_ATTEMPT = [100, 85, 70, 60, 50, 40]
-CHALLENGE_SECONDS = 120
+app = Flask(__name__, static_folder="webapp", static_url_path="/webapp")
+DB_LOCK = threading.RLock()
 
 
-@contextmanager
 def db():
-    conn = psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
-    try:
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor, connect_timeout=15)
 
 
 def init_db():
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS beta_profiles (
-                    telegram_id BIGINT PRIMARY KEY,
-                    username TEXT,
-                    display_name TEXT NOT NULL,
-                    points INTEGER NOT NULL DEFAULT 0,
-                    xp INTEGER NOT NULL DEFAULT 0,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-            """)
+    statements = [
+        """CREATE TABLE IF NOT EXISTS beta_profiles (
+            telegram_id BIGINT PRIMARY KEY, username TEXT, display_name TEXT NOT NULL DEFAULT '',
+            points INTEGER NOT NULL DEFAULT 0, xp INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), is_banned BOOLEAN NOT NULL DEFAULT FALSE
+        )""",
+        "ALTER TABLE beta_profiles ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE beta_profiles ADD COLUMN IF NOT EXISTS username TEXT",
+        "ALTER TABLE beta_profiles ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE beta_profiles ADD COLUMN IF NOT EXISTS points INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE beta_profiles ADD COLUMN IF NOT EXISTS xp INTEGER NOT NULL DEFAULT 0",
+        """CREATE TABLE IF NOT EXISTS beta_matches (
+            id BIGSERIAL PRIMARY KEY, player_one BIGINT, player_two BIGINT,
+            status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_games (
+            id BIGSERIAL PRIMARY KEY, telegram_id BIGINT, secret_number INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active',
+            points_awarded INTEGER NOT NULL DEFAULT 0, xp_awarded INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ
+        )""",
+        "ALTER TABLE beta_games ADD COLUMN IF NOT EXISTS boost_points_x2 BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE beta_games ADD COLUMN IF NOT EXISTS boost_xp_x2 BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE beta_games ADD COLUMN IF NOT EXISTS hint_type TEXT",
+        """CREATE TABLE IF NOT EXISTS beta_access (
+            telegram_id BIGINT PRIMARY KEY, username TEXT, display_name TEXT,
+            status TEXT NOT NULL DEFAULT 'pending', requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            reviewed_at TIMESTAMPTZ, reviewed_by BIGINT
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_friend_access (
+            telegram_id BIGINT PRIMARY KEY, username TEXT, status TEXT DEFAULT 'pending',
+            created_at TIMESTAMPTZ DEFAULT NOW()
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_challenges (
+            id BIGSERIAL PRIMARY KEY, player_one BIGINT NOT NULL, player_two BIGINT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending', secret_number INTEGER,
+            current_turn BIGINT, player_one_attempts INTEGER NOT NULL DEFAULT 0,
+            player_two_attempts INTEGER NOT NULL DEFAULT 0, deadline TIMESTAMPTZ,
+            winner BIGINT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_daily_claims (
+            telegram_id BIGINT NOT NULL, claim_date DATE NOT NULL DEFAULT CURRENT_DATE,
+            PRIMARY KEY (telegram_id, claim_date)
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_teams (
+            id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE, leader_id BIGINT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_team_members (
+            team_id BIGINT NOT NULL REFERENCES beta_teams(id) ON DELETE CASCADE,
+            telegram_id BIGINT NOT NULL, joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY(team_id, telegram_id), UNIQUE(telegram_id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_tournaments (
+            id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+            created_by BIGINT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            ended_at TIMESTAMPTZ
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_tournament_entries (
+            tournament_id BIGINT NOT NULL REFERENCES beta_tournaments(id) ON DELETE CASCADE,
+            telegram_id BIGINT NOT NULL, joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY(tournament_id, telegram_id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_shop_items (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+            price INTEGER NOT NULL, duration_hours INTEGER NOT NULL DEFAULT 0,
+            uses INTEGER NOT NULL DEFAULT 1, active BOOLEAN NOT NULL DEFAULT TRUE
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_inventory (
+            id BIGSERIAL PRIMARY KEY, telegram_id BIGINT NOT NULL, item_id TEXT NOT NULL,
+            quantity INTEGER NOT NULL DEFAULT 1, uses_remaining INTEGER NOT NULL DEFAULT 1,
+            expires_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_seasons (
+            id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+            started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), ended_at TIMESTAMPTZ,
+            deduction_applied BOOLEAN NOT NULL DEFAULT FALSE
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_season_deductions (
+            season_id BIGINT NOT NULL REFERENCES beta_seasons(id),
+            telegram_id BIGINT NOT NULL, old_points INTEGER NOT NULL,
+            new_points INTEGER NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY(season_id, telegram_id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS beta_match_history (
+            id BIGSERIAL PRIMARY KEY, telegram_id BIGINT NOT NULL, match_type TEXT NOT NULL,
+            opponent_id BIGINT, result TEXT NOT NULL, points_change INTEGER NOT NULL DEFAULT 0,
+            xp_change INTEGER NOT NULL DEFAULT 0, details JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""",
+        "CREATE INDEX IF NOT EXISTS beta_history_player_idx ON beta_match_history(telegram_id, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS beta_challenges_players_idx ON beta_challenges(player_one, player_two, created_at DESC)",
+    ]
+    with DB_LOCK, db() as conn, conn.cursor() as cur:
+        for sql in statements:
+            cur.execute(sql)
+        # Seed stable shop items; ON CONFLICT preserves any existing custom changes.
+        items = [
+            ("points_x2", "مضاعفة النقاط", "مضاعفة نقاط الفوز في المباراة الفردية القادمة", 75, 0, 1),
+            ("xp_x2", "مضاعفة الخبرة", "مضاعفة خبرة المباراة الفردية القادمة", 75, 0, 1),
+            ("hint", "تلميح عادي", "تلميح زوجي/فردي للعبة القادمة", 150, 72, 1),
+            ("smart_hint", "تلميح ذكي", "تلميح يحدد نصف مجال الرقم للعبة القادمة", 300, 24, 1),
+        ]
+        for item in items:
+            cur.execute("""INSERT INTO beta_shop_items(id,name,description,price,duration_hours,uses)
+                           VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""", item)
+        # Migrate old one-slot approvals without deleting the legacy table.
+        cur.execute("""INSERT INTO beta_access(telegram_id,username,status,requested_at)
+                       SELECT telegram_id, username, COALESCE(status,'pending'), COALESCE(created_at,NOW())
+                       FROM beta_friend_access
+                       ON CONFLICT(telegram_id) DO NOTHING""")
+        conn.commit()
 
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS beta_matches (
-                    id BIGSERIAL PRIMARY KEY,
-                    player_one BIGINT NOT NULL REFERENCES beta_profiles(telegram_id),
-                    player_two BIGINT NOT NULL REFERENCES beta_profiles(telegram_id),
-                    status TEXT NOT NULL DEFAULT 'waiting',
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-            """)
 
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS beta_games (
-                    id BIGSERIAL PRIMARY KEY,
-                    telegram_id BIGINT NOT NULL REFERENCES beta_profiles(telegram_id),
-                    secret_number INTEGER NOT NULL CHECK (secret_number BETWEEN 1 AND 100),
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'active',
-                    points_awarded INTEGER NOT NULL DEFAULT 0,
-                    xp_awarded INTEGER NOT NULL DEFAULT 0,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    finished_at TIMESTAMPTZ
-                )
-            """)
-
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS beta_games_player_active_idx
-                ON beta_games (telegram_id, status)
-            """)
-
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS beta_friend_access (
-                    slot SMALLINT PRIMARY KEY DEFAULT 1 CHECK (slot = 1),
-                    telegram_id BIGINT UNIQUE NOT NULL,
-                    username TEXT,
-                    display_name TEXT NOT NULL,
-                    approved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-            """)
-
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS beta_access (
-                    telegram_id BIGINT PRIMARY KEY,
-                    username TEXT,
-                    display_name TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    approved_at TIMESTAMPTZ
-                )
-            """)
-
-            cur.execute("""
-                INSERT INTO beta_access
-                    (telegram_id, username, display_name, status, approved_at)
-                SELECT telegram_id, username, display_name, 'approved', approved_at
-                FROM beta_friend_access
-                ON CONFLICT (telegram_id) DO NOTHING
-            """)
-
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS beta_access_username_idx
-                ON beta_access (LOWER(username))
-            """)
-
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS beta_challenges (
-                    id BIGSERIAL PRIMARY KEY,
-                    owner_id BIGINT NOT NULL REFERENCES beta_profiles(telegram_id),
-                    friend_id BIGINT NOT NULL REFERENCES beta_profiles(telegram_id),
-                    secret_number INTEGER NOT NULL CHECK (secret_number BETWEEN 1 AND 100),
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    current_turn BIGINT,
-                    guesses INTEGER NOT NULL DEFAULT 0,
-                    owner_guesses INTEGER NOT NULL DEFAULT 0,
-                    friend_guesses INTEGER NOT NULL DEFAULT 0,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    accepted_at TIMESTAMPTZ,
-                    expires_at TIMESTAMPTZ,
-                    finished_at TIMESTAMPTZ,
-                    winner_id BIGINT
-                )
-            """)
-
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS beta_challenges_players_idx
-                ON beta_challenges (owner_id, friend_id, status, created_at DESC)
-            """)
-
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS beta_daily_claims (
-                    telegram_id BIGINT NOT NULL REFERENCES beta_profiles(telegram_id),
-                    claim_date DATE NOT NULL DEFAULT CURRENT_DATE,
-                    PRIMARY KEY (telegram_id, claim_date)
-                )
-            """)
+def fail(message, code=400):
+    return jsonify({"ok": False, "error": message}), code
 
 
-def is_owner(user_id):
-    return bool(OWNER_TELEGRAM_ID) and str(user_id) == OWNER_TELEGRAM_ID
-
-
-def validate_init_data(init_data):
+def get_user():
+    init_data = request.headers.get("X-Telegram-Init-Data", "")
     if not init_data:
-        return None
-
-    values = dict(parse_qsl(init_data, keep_blank_values=True))
-    received_hash = values.pop("hash", None)
-
-    if not received_hash or not values.get("auth_date"):
-        return None
-
+        return None, "افتح اللعبة من خلال البوت."
     try:
-        if abs(time.time() - int(values["auth_date"])) > 86400:
-            return None
-    except (TypeError, ValueError):
-        return None
-
-    data_check_string = "\n".join(
-        f"{key}={value}" for key, value in sorted(values.items())
-    )
-
-    secret_key = hmac.new(
-        b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256
-    ).digest()
-
-    calculated = hmac.new(
-        secret_key, data_check_string.encode(), hashlib.sha256
-    ).hexdigest()
-
-    if not hmac.compare_digest(calculated, received_hash):
-        return None
-
-    try:
-        return json.loads(values["user"])
-    except (KeyError, json.JSONDecodeError):
-        return None
+        values = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = values.pop("hash", "")
+        if not received_hash:
+            return None, "بيانات تسجيل الدخول غير صالحة."
+        data_check = "\n".join(f"{k}={v}" for k, v in sorted(values.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calculated = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calculated, received_hash):
+            return None, "تعذر التحقق من جلسة تيليجرام."
+        auth_date = int(values.get("auth_date", "0"))
+        if abs(time.time() - auth_date) > 86400:
+            return None, "انتهت صلاحية الجلسة. افتح اللعبة من البوت مجددًا."
+        user = json.loads(values.get("user", "{}"))
+        if not user.get("id"):
+            return None, "لم يتم العثور على حساب تيليجرام."
+        return user, None
+    except Exception:
+        log.exception("Telegram initData validation failed")
+        return None, "بيانات تسجيل الدخول غير مكتملة."
 
 
-def user_display(user):
-    name = " ".join(
-        part for part in [
-            user.get("first_name", ""),
-            user.get("last_name", "")
-        ] if part
-    ).strip()
-
-    return name or "Player"
-
-
-def upsert_profile(cur, user):
-    cur.execute("""
-        INSERT INTO beta_profiles
-            (telegram_id, username, display_name)
-        VALUES (%s, %s, %s)
-        ON CONFLICT (telegram_id) DO UPDATE SET
-            username = EXCLUDED.username,
-            display_name = EXCLUDED.display_name
-        RETURNING telegram_id, username, display_name, points, xp
-    """, (
-        user["id"],
-        user.get("username"),
-        user_display(user)
-    ))
-
-    return dict(cur.fetchone())
-
-
-def authorized_user():
-    user = validate_init_data(
-        request.headers.get("X-Telegram-Init-Data", "")
-    )
-
-    if not user:
-        return None, None
-
+def profile(user, create=True):
     uid = int(user["id"])
-
-    if is_owner(uid):
-        return user, "owner"
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT status
-                FROM beta_access
-                WHERE telegram_id = %s
-            """, (uid,))
-            row = cur.fetchone()
-
-    if row and row["status"] == "approved":
-        return user, "player"
-
-    return None, None
+    username = user.get("username") or ""
+    display = " ".join(x for x in [user.get("first_name", ""), user.get("last_name", "")] if x).strip()
+    with db() as conn, conn.cursor() as cur:
+        if create:
+            cur.execute("""INSERT INTO beta_profiles(telegram_id,username,display_name)
+                           VALUES(%s,%s,%s)
+                           ON CONFLICT(telegram_id) DO UPDATE SET username=EXCLUDED.username,
+                           display_name=EXCLUDED.display_name""", (uid, username, display))
+        cur.execute("SELECT * FROM beta_profiles WHERE telegram_id=%s", (uid,))
+        row = cur.fetchone()
+        conn.commit()
+    return row
 
 
-def require_player():
-    user, role = authorized_user()
-    return (user, role) if user else (None, None)
+def auth(require_approved=True):
+    user, error = get_user()
+    if error:
+        return None, None, fail(error, 401)
+    row = profile(user)
+    uid = int(user["id"])
+    if row and row.get("is_banned") and uid != OWNER_ID:
+        return None, None, fail("هذا الحساب موقوف عن النسخة التجريبية.", 403)
+    if uid != OWNER_ID and require_approved:
+        with db() as conn, conn.cursor() as cur:
+            cur.execute("SELECT status FROM beta_access WHERE telegram_id=%s", (uid,))
+            access = cur.fetchone()
+        if not access or access["status"] != "approved":
+            return None, None, (jsonify({"ok": False, "error": "حسابك ينتظر موافقة المالك.", "needs_approval": True}), 403)
+    return user, row, None
 
 
-def require_owner():
-    user, role = authorized_user()
-    return (user, role) if user and role == "owner" else (None, None)
+def owner_only():
+    user, row, response = auth(False)
+    if response:
+        return None, response
+    if int(user["id"]) != OWNER_ID:
+        return None, fail("هذه الصلاحية للمالك فقط.", 403)
+    return user, None
 
 
-def error(message, status=400):
-    return jsonify({"ok": False, "error": message}), status
+def record_history(cur, uid, kind, opponent, result, points, xp, details=None):
+    cur.execute("""INSERT INTO beta_match_history
+        (telegram_id,match_type,opponent_id,result,points_change,xp_change,details)
+        VALUES(%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+        (uid, kind, opponent, result, points, xp, json.dumps(details or {}, ensure_ascii=False)))
 
 
-def profile_stats(uid):
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT telegram_id, username, display_name, points, xp
-                FROM beta_profiles
-                WHERE telegram_id = %s
-            """, (uid,))
-            profile = cur.fetchone()
-
-            if not profile:
-                return None
-
-            cur.execute("""
-                SELECT
-                    COUNT(*) AS total,
-                    COUNT(*) FILTER (WHERE status = 'won') AS wins,
-                    COUNT(*) FILTER (WHERE status = 'lost') AS losses
-                FROM beta_games
-                WHERE telegram_id = %s
-            """, (uid,))
-            stats = dict(cur.fetchone())
-
-            cur.execute("""
-                SELECT id, status, points_awarded, xp_awarded, created_at
-                FROM beta_games
-                WHERE telegram_id = %s
-                ORDER BY id DESC
-                LIMIT 8
-            """, (uid,))
-            history = [dict(row) for row in cur.fetchall()]
-
-    total = int(stats["total"] or 0)
-    wins = int(stats["wins"] or 0)
-
-    return {
-        "profile": dict(profile),
-        "level": int(profile["xp"]) // 500 + 1,
-        "stats": {
-            "total": total,
-            "wins": wins,
-            "losses": int(stats["losses"] or 0),
-            "win_rate": round(wins * 100 / total) if total else 0
-        },
-        "history": history
-    }
-
-
-@server.get("/")
-def index():
+@app.get("/")
+def home():
     return send_from_directory("webapp", "index.html")
 
 
-@server.get("/health")
+@app.get("/health")
 def health():
-    return jsonify({"status": "GUESS ARENA BETA OK"})
+    return jsonify({"ok": True, "service": BOT_NAME})
 
 
-@server.post("/api/join/request")
-def join_request():
-    user = validate_init_data(
-        request.headers.get("X-Telegram-Init-Data", "")
-    )
-
-    if not user:
-        return error("افتح التطبيق من داخل تيليجرام", 403)
-
-    uid = int(user["id"])
-
-    if is_owner(uid):
-        return jsonify({"ok": True, "status": "approved"})
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO beta_access
-                    (telegram_id, username, display_name, status)
-                VALUES (%s, %s, %s, 'pending')
-                ON CONFLICT (telegram_id) DO UPDATE SET
-                    username = EXCLUDED.username,
-                    display_name = EXCLUDED.display_name
-                RETURNING status
-            """, (
-                uid,
-                user.get("username"),
-                user_display(user)
-            ))
-            row = cur.fetchone()
-
-    return jsonify({
-        "ok": True,
-        "status": row["status"],
-        "message": (
-            "تم إرسال طلب الدخول. انتظر موافقة صاحب النسخة."
-            if row["status"] == "pending"
-            else "حسابك معتمد."
-        )
-    })
-
-
-@server.post("/api/session")
+@app.get("/api/session")
 def session():
-    user = validate_init_data(
-        request.headers.get("X-Telegram-Init-Data", "")
-    )
+    user, row, response = auth()
+    if response:
+        # Return profile/approval state for the owner and pending users.
+        raw_user, error = get_user()
+        if error:
+            return fail(error, 401)
+        profile(raw_user)
+        uid = int(raw_user["id"])
+        if uid == OWNER_ID:
+            row = profile(raw_user)
+            return jsonify({"ok": True, "user": raw_user, "profile": dict(row), "owner": True})
+        with db() as conn, conn.cursor() as cur:
+            cur.execute("SELECT status FROM beta_access WHERE telegram_id=%s", (uid,))
+            access = cur.fetchone()
+        return jsonify({"ok": True, "user": raw_user, "needs_approval": True,
+                        "status": access["status"] if access else "not_requested"})
+    return jsonify({"ok": True, "user": user, "profile": dict(row), "owner": int(user["id"]) == OWNER_ID})
 
-    if not user:
-        return error("تعذر التحقق من حساب تيليجرام", 403)
 
+@app.post("/api/join/request")
+def join_request():
+    user, error = get_user()
+    if error:
+        return fail(error, 401)
     uid = int(user["id"])
-
-    if not is_owner(uid):
-        with db() as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT status FROM beta_access
-                    WHERE telegram_id = %s
-                """, (uid,))
-                access = cur.fetchone()
-
-        if not access or access["status"] != "approved":
-            return jsonify({
-                "ok": False,
-                "error": "حسابك ينتظر موافقة صاحب النسخة",
-                "pending": True
-            }), 403
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            profile = upsert_profile(cur, user)
-
-    return jsonify({
-        "ok": True,
-        "role": "owner" if is_owner(uid) else "player",
-        "profile": profile,
-        "challenge_only": False
-    })
+    profile(user)
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO beta_access(telegram_id,username,display_name,status)
+            VALUES(%s,%s,%s,'pending')
+            ON CONFLICT(telegram_id) DO UPDATE SET username=EXCLUDED.username,
+            display_name=EXCLUDED.display_name,
+            status=CASE WHEN beta_access.status='approved' THEN 'approved' ELSE 'pending' END""",
+            (uid, user.get("username"), user.get("first_name", "")))
+        conn.commit()
+    return jsonify({"ok": True, "message": "تم إرسال طلب الانضمام."})
 
 
-@server.post("/api/admin/requests")
-def admin_requests():
-    user, role = require_owner()
-
-    if not user:
-        return error("هذه الميزة لصاحب النسخة فقط", 403)
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT telegram_id, username, display_name, requested_at
-                FROM beta_access
-                WHERE status = 'pending'
-                ORDER BY requested_at ASC
-            """)
-            rows = [dict(row) for row in cur.fetchall()]
-
-    return jsonify({"ok": True, "requests": rows})
-
-
-@server.post("/api/admin/review")
-def admin_review():
-    user, role = require_owner()
-
-    if not user:
-        return error("هذه الميزة لصاحب النسخة فقط", 403)
-
-    payload = request.get_json(silent=True) or {}
-
-    try:
-        target_id = int(payload.get("telegram_id"))
-    except (TypeError, ValueError):
-        return error("رقم الحساب غير صحيح")
-
-    action = payload.get("action")
-
-    if action not in ("approve", "reject"):
-        return error("الإجراء غير صحيح")
-
-    status = "approved" if action == "approve" else "rejected"
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                UPDATE beta_access
-                SET status = %s,
-                    approved_at = CASE
-                        WHEN %s = 'approved' THEN NOW()
-                        ELSE NULL
-                    END
-                WHERE telegram_id = %s
-                RETURNING telegram_id
-            """, (status, status, target_id))
-
-            if not cur.fetchone():
-                return error("طلب اللاعب غير موجود", 404)
-
-    return jsonify({
-        "ok": True,
-        "message": "تم تحديث حالة اللاعب"
-    })
-
-
-@server.post("/api/profile")
+@app.get("/api/profile")
 def get_profile():
-    user, role = require_player()
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) n FROM beta_match_history WHERE telegram_id=%s", (int(user["id"]),))
+        total = cur.fetchone()["n"]
+        cur.execute("""SELECT COUNT(*) n FROM beta_match_history
+                       WHERE telegram_id=%s AND result='win'""", (int(user["id"]),))
+        wins = cur.fetchone()["n"]
+    data = dict(row)
+    data.update({"level": int(row["xp"] or 0) // 500 + 1, "matches": total, "wins": wins})
+    return jsonify({"ok": True, "profile": data})
 
-    if not user:
-        return error("الحساب غير مصرح له", 403)
 
-    data = profile_stats(user["id"])
-
-    if not data:
-        return error("الملف الشخصي غير موجود", 404)
-
-    return jsonify(data)
-
-
-@server.post("/api/game/start")
+@app.post("/api/game/start")
 def game_start():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT id, attempts
-                FROM beta_games
-                WHERE telegram_id = %s AND status = 'active'
-                ORDER BY id DESC
-                LIMIT 1
-            """, (user["id"],))
-
-            active = cur.fetchone()
-
-            if active:
-                return jsonify({
-                    "game_id": active["id"],
-                    "attempts": active["attempts"],
-                    "remaining": 6 - active["attempts"],
-                    "resumed": True
-                })
-
-            cur.execute("""
-                INSERT INTO beta_games (telegram_id, secret_number)
-                VALUES (%s, %s)
-                RETURNING id
-            """, (user["id"], secrets.randbelow(100) + 1))
-
-            game_id = cur.fetchone()["id"]
-
-    return jsonify({
-        "game_id": game_id,
-        "attempts": 0,
-        "remaining": 6,
-        "resumed": False
-    })
+    user, row, response = auth()
+    if response:
+        return response
+    uid = int(user["id"])
+    import secrets
+    number = secrets.randbelow(100) + 1
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE beta_games SET status='abandoned',finished_at=NOW()
+                       WHERE telegram_id=%s AND status='active'""", (uid,))
+        cur.execute("""CREATE TABLE IF NOT EXISTS beta_pending_boosts(
+                       telegram_id BIGINT NOT NULL,item_id TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())""")
+        cur.execute("SELECT item_id FROM beta_pending_boosts WHERE telegram_id=%s ORDER BY created_at", (uid,))
+        boosts = [x["item_id"] for x in cur.fetchall()]
+        cur.execute("DELETE FROM beta_pending_boosts WHERE telegram_id=%s", (uid,))
+        points_x2 = "points_x2" in boosts
+        xp_x2 = "xp_x2" in boosts
+        hint_type = "smart_hint" if "smart_hint" in boosts else "hint" if "hint" in boosts else None
+        cur.execute("""INSERT INTO beta_games(telegram_id,secret_number,attempts,status,boost_points_x2,boost_xp_x2,hint_type)
+                       VALUES(%s,%s,0,'active',%s,%s,%s) RETURNING id""",
+                    (uid, number, points_x2, xp_x2, hint_type))
+        game_id = cur.fetchone()["id"]
+        conn.commit()
+    return jsonify({"ok": True, "game_id": game_id, "attempts_left": 6})
 
 
-@server.post("/api/game/guess")
+@app.post("/api/game/guess")
 def game_guess():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    payload = request.get_json(silent=True) or {}
-
+    user, row, response = auth()
+    if response:
+        return response
+    body = request.get_json(silent=True) or {}
     try:
-        guess = int(payload.get("guess"))
+        guess = int(body.get("guess"))
     except (TypeError, ValueError):
-        return error("اكتب رقمًا صحيحًا من 1 إلى 100")
-
+        return fail("اكتب رقمًا صحيحًا.")
     if not 1 <= guess <= 100:
-        return error("الرقم لازم يكون بين 1 و100")
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT id, secret_number, attempts
-                FROM beta_games
-                WHERE telegram_id = %s AND status = 'active'
-                ORDER BY id DESC
-                LIMIT 1
-                FOR UPDATE
-            """, (user["id"],))
-
-            game = cur.fetchone()
-
-            if not game:
-                return error("ما عندك جولة نشطة. ابدأ جولة جديدة.", 409)
-
-            attempt = game["attempts"] + 1
-            secret = game["secret_number"]
-
-            won = guess == secret
-            lost = not won and attempt >= 6
-            status = "won" if won else ("lost" if lost else "active")
-
-            points = POINTS_BY_ATTEMPT[attempt - 1] if won else 0
-            xp = XP_BY_ATTEMPT[attempt - 1] if won else (5 if lost else 0)
-
-            cur.execute("""
-                UPDATE beta_games
-                SET attempts = %s,
-                    status = %s,
-                    points_awarded = %s,
-                    xp_awarded = %s,
-                    finished_at = CASE
-                        WHEN %s THEN NOW()
-                        ELSE finished_at
-                    END
-                WHERE id = %s
-            """, (attempt, status, points, xp, won or lost, game["id"]))
-
-            if won or lost:
-                cur.execute("""
-                    UPDATE beta_profiles
-                    SET points = points + %s,
-                        xp = xp + %s
-                    WHERE telegram_id = %s
-                    RETURNING points, xp
-                """, (points, xp, user["id"]))
-            else:
-                cur.execute("""
-                    SELECT points, xp
-                    FROM beta_profiles
-                    WHERE telegram_id = %s
-                """, (user["id"],))
-
-            profile = dict(cur.fetchone())
-
-    if won:
-        message = "ممتاز! خمنت الرقم الصحيح 🎉"
-    elif lost:
-        message = f"انتهت المحاولات! الرقم كان {secret}."
-    else:
-        message = (
-            "الرقم السري أكبر من تخمينك ⬆️"
-            if guess < secret
-            else "الرقم السري أصغر من تخمينك ⬇️"
-        )
-
-    return jsonify({
-        "message": message,
-        "attempts": attempt,
-        "remaining": 6 - attempt,
-        "status": status,
-        "won": won,
-        "lost": lost,
-        "points_earned": points,
-        "xp_earned": xp,
-        "profile": profile
-    })
+        return fail("الرقم لازم يكون بين 1 و100.")
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT * FROM beta_games WHERE telegram_id=%s AND status='active'
+                       ORDER BY created_at DESC LIMIT 1 FOR UPDATE""", (uid,))
+        game = cur.fetchone()
+        if not game:
+            return fail("ابدأ لعبة جديدة أولًا.")
+        attempt = int(game["attempts"]) + 1
+        target = int(game["secret_number"])
+        won = guess == target
+        ended = won or attempt >= 6
+        point_values = [10, 8, 6, 4, 2, 1]
+        xp_values = [100, 85, 70, 60, 50, 40]
+        points = point_values[attempt - 1] if won else 0
+        xp = xp_values[attempt - 1] if won else 0
+        if won and game.get("boost_points_x2"):
+            points *= 2
+        if won and game.get("boost_xp_x2"):
+            xp *= 2
+        hint = "أكبر" if guess < target else "أصغر" if guess > target else "صحيح"
+        extra_hint = None
+        if game.get("hint_type") == "hint":
+            extra_hint = "الرقم زوجي" if target % 2 == 0 else "الرقم فردي"
+        elif game.get("hint_type") == "smart_hint":
+            extra_hint = "الرقم بين 1 و50" if target <= 50 else "الرقم بين 51 و100"
+        cur.execute("""UPDATE beta_games SET attempts=%s,status=%s,points_awarded=%s,
+                       xp_awarded=%s,finished_at=CASE WHEN %s THEN NOW() ELSE finished_at END
+                       WHERE id=%s""",
+                    (attempt, "won" if won else "lost" if ended else "active",
+                     points, xp, ended, game["id"]))
+        if ended:
+            cur.execute("UPDATE beta_profiles SET points=points+%s,xp=xp+%s WHERE telegram_id=%s",
+                        (points, xp, uid))
+            record_history(cur, uid, "solo", None, "win" if won else "loss", points, xp,
+                           {"game_id": int(game["id"]), "attempts": attempt})
+        conn.commit()
+    return jsonify({"ok": True, "hint": hint, "won": won, "ended": ended,
+                    "number": target if ended else None, "attempts_left": max(0, 6-attempt),
+                    "points": points, "xp": xp, "extra_hint": extra_hint})
 
 
-@server.post("/api/daily")
-def daily_reward():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO beta_daily_claims (telegram_id)
-                VALUES (%s)
-                ON CONFLICT DO NOTHING
-                RETURNING telegram_id
-            """, (user["id"],))
-
-            claimed = cur.fetchone()
-
-            if not claimed:
-                cur.execute("""
-                    SELECT points, xp FROM beta_profiles
-                    WHERE telegram_id = %s
-                """, (user["id"],))
-                profile = dict(cur.fetchone())
-
-                return jsonify({
-                    "claimed": False,
-                    "message": "استلمت مكافأتك اليوم بالفعل",
-                    "profile": profile
-                })
-
-            cur.execute("""
-                UPDATE beta_profiles
-                SET points = points + 5,
-                    xp = xp + 20
-                WHERE telegram_id = %s
-                RETURNING points, xp
-            """, (user["id"],))
-
-            profile = dict(cur.fetchone())
-
-    return jsonify({
-        "claimed": True,
-        "message": "حصلت على 5 نقاط و20 خبرة 🎁",
-        "profile": profile
-    })
+@app.post("/api/daily")
+def daily():
+    user, row, response = auth()
+    if response:
+        return response
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO beta_daily_claims(telegram_id,claim_date)
+                       VALUES(%s,CURRENT_DATE) ON CONFLICT DO NOTHING RETURNING telegram_id""", (uid,))
+        claimed = cur.fetchone()
+        if not claimed:
+            return fail("استلمت المكافأة اليومية اليوم.", 409)
+        cur.execute("UPDATE beta_profiles SET points=points+5,xp=xp+20 WHERE telegram_id=%s", (uid,))
+        conn.commit()
+    return jsonify({"ok": True, "points": 5, "xp": 20})
 
 
-@server.post("/api/leaderboard")
+@app.get("/api/leaderboard")
 def leaderboard():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT display_name, username, points, xp
-                FROM beta_profiles
-                ORDER BY points DESC, xp DESC
-                LIMIT 20
-            """)
-            rows = [dict(row) for row in cur.fetchall()]
-
-    return jsonify({"players": rows})
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT telegram_id,username,display_name,points,xp
+                       FROM beta_profiles WHERE is_banned=FALSE
+                       ORDER BY points DESC,xp DESC LIMIT 50""")
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "players": [dict(x) for x in rows]})
 
 
-def challenge_for_user(cur, cid, uid):
-    cur.execute("""
-        SELECT *
-        FROM beta_challenges
-        WHERE id = %s AND (owner_id = %s OR friend_id = %s)
-        FOR UPDATE
-    """, (cid, uid, uid))
-
-    return cur.fetchone()
-
-
-def challenge_payload(challenge):
-    return {
-        "id": challenge["id"],
-        "status": challenge["status"],
-        "turn": challenge["current_turn"],
-        "current_turn_id": challenge["current_turn"],
-        "turn_user_id": challenge["current_turn"],
-        "owner_id": challenge["owner_id"],
-        "friend_id": challenge["friend_id"],
-        "guesses": challenge["guesses"],
-        "owner_guesses": challenge["owner_guesses"],
-        "friend_guesses": challenge["friend_guesses"],
-        "expires_at": (
-            challenge["expires_at"].isoformat()
-            if challenge["expires_at"] else None
-        ),
-        "winner_id": challenge["winner_id"]
-    }
-
-
-@server.post("/api/challenge/create")
-def challenge_create():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    payload = request.get_json(silent=True) or {}
-    username = str(payload.get("username", "")).strip().lstrip("@")
-
-    if not username:
-        return error("اكتب اسم مستخدم صديقك")
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT p.telegram_id, p.username, p.display_name
-                FROM beta_profiles p
-                JOIN beta_access a ON a.telegram_id = p.telegram_id
-                WHERE LOWER(p.username) = LOWER(%s)
-                  AND a.status = 'approved'
-                LIMIT 1
-            """, (username,))
-
-            friend = cur.fetchone()
-
-            if not friend:
-                return error(
-                    "لم نجد هذا اللاعب المعتمد. يجب أن يفتح البوت ويطلب الانضمام أولًا.",
-                    404
-                )
-
-            friend_id = int(friend["telegram_id"])
-
-            if friend_id == int(user["id"]):
-                return error("لا يمكنك تحدي حسابك نفسه")
-
-            cur.execute("""
-                SELECT id
-                FROM beta_challenges
-                WHERE status IN ('pending', 'active')
-                  AND (
-                    (owner_id = %s AND friend_id = %s)
-                    OR
-                    (owner_id = %s AND friend_id = %s)
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-            """, (user["id"], friend_id, friend_id, user["id"]))
-
-            if cur.fetchone():
-                return error("يوجد تحدٍ مفتوح بينكما بالفعل", 409)
-
-            cur.execute("""
-                INSERT INTO beta_challenges
-                    (owner_id, friend_id, secret_number)
-                VALUES (%s, %s, %s)
-                RETURNING id
-            """, (
-                user["id"],
-                friend_id,
-                secrets.randbelow(100) + 1
-            ))
-
-            challenge_id = cur.fetchone()["id"]
-
-    return jsonify({
-        "created": True,
-        "challenge_id": challenge_id,
-        "message": "تم إرسال التحدي. ينتظر قبول صديقك."
-    })
-
-
-@server.post("/api/challenge/accept")
-def challenge_accept():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    payload = request.get_json(silent=True) or {}
-
-    try:
-        cid = int(payload.get("challenge_id"))
-    except (TypeError, ValueError):
-        return error("رقم التحدي غير صحيح")
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            challenge = challenge_for_user(cur, cid, user["id"])
-
-            if not challenge or int(challenge["friend_id"]) != int(user["id"]):
-                return error("هذا التحدي غير مخصص لك", 403)
-
-            if challenge["status"] != "pending":
-                return error("هذا التحدي لم يعد بانتظار القبول", 409)
-
-            cur.execute("""
-                UPDATE beta_challenges
-                SET status = 'active',
-                    current_turn = owner_id,
-                    accepted_at = NOW(),
-                    expires_at = NOW() + INTERVAL '120 seconds'
-                WHERE id = %s
-                RETURNING *
-            """, (cid,))
-
-            challenge = cur.fetchone()
-
-    return jsonify({
-        "ok": True,
-        "challenge": challenge_payload(challenge)
-    })
-
-
-@server.post("/api/challenge/decline")
-def challenge_decline():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    payload = request.get_json(silent=True) or {}
-
-    try:
-        cid = int(payload.get("challenge_id"))
-    except (TypeError, ValueError):
-        return error("رقم التحدي غير صحيح")
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            challenge = challenge_for_user(cur, cid, user["id"])
-
-            if not challenge or int(challenge["friend_id"]) != int(user["id"]):
-                return error("هذا التحدي غير مخصص لك", 403)
-
-            if challenge["status"] != "pending":
-                return error("لا يمكن رفض هذا التحدي الآن", 409)
-
-            cur.execute("""
-                UPDATE beta_challenges
-                SET status = 'declined', finished_at = NOW()
-                WHERE id = %s
-            """, (cid,))
-
-    return jsonify({"ok": True, "message": "تم رفض التحدي"})
-
-
-@server.post("/api/challenge/state")
+@app.get("/api/challenge/state")
 def challenge_state():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    payload = request.get_json(silent=True) or {}
-
-    try:
-        cid = int(payload.get("challenge_id"))
-    except (TypeError, ValueError):
-        cid = None
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            if cid:
-                challenge = challenge_for_user(cur, cid, user["id"])
-            else:
-                cur.execute("""
-                    SELECT *
-                    FROM beta_challenges
-                    WHERE owner_id = %s OR friend_id = %s
-                    ORDER BY id DESC
-                    LIMIT 1
-                """, (user["id"], user["id"]))
-                challenge = cur.fetchone()
-
-            if not challenge:
-                return jsonify({"challenge": None})
-
-            if challenge["status"] == "active":
-                cur.execute("""
-                    UPDATE beta_challenges
-                    SET status = 'expired', finished_at = NOW()
-                    WHERE id = %s
-                      AND status = 'active'
-                      AND expires_at < NOW()
-                    RETURNING id
-                """, (challenge["id"],))
-
-                if cur.fetchone():
-                    challenge = dict(challenge)
-                    challenge["status"] = "expired"
-
-            output = challenge_payload(challenge)
-
-            output["pending_for_me"] = (
-                challenge["status"] == "pending"
-                and int(challenge["friend_id"]) == int(user["id"])
-            )
-
-            output["my_turn"] = (
-                challenge["status"] == "active"
-                and int(challenge["current_turn"] or 0) == int(user["id"])
-            )
-
-    return jsonify({"challenge": output})
+    user, row, response = auth()
+    if response:
+        return response
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT c.*,p1.display_name AS one_name,p2.display_name AS two_name,
+                       p1.username AS one_username,p2.username AS two_username
+                       FROM beta_challenges c
+                       LEFT JOIN beta_profiles p1 ON p1.telegram_id=c.player_one
+                       LEFT JOIN beta_profiles p2 ON p2.telegram_id=c.player_two
+                       WHERE (c.player_one=%s OR c.player_two=%s)
+                       AND c.status IN ('pending','active')
+                       ORDER BY c.created_at DESC LIMIT 1""", (uid, uid))
+        challenge = cur.fetchone()
+    if not challenge:
+        return jsonify({"ok": True, "challenge": None})
+    data = dict(challenge)
+    data["is_player_one"] = uid == int(data["player_one"])
+    data["my_turn"] = data.get("current_turn") == uid
+    if data.get("deadline"):
+        data["seconds_left"] = max(0, int((data["deadline"] - datetime.now(timezone.utc)).total_seconds()))
+    return jsonify({"ok": True, "challenge": data})
 
 
-@server.post("/api/challenge/guess")
+@app.post("/api/challenge/create")
+def challenge_create():
+    user, row, response = auth()
+    if response:
+        return response
+    body = request.get_json(silent=True) or {}
+    target_name = str(body.get("username", "")).strip().lstrip("@").lower()
+    if not target_name:
+        return fail("اكتب اسم مستخدم صديقك.")
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT telegram_id FROM beta_profiles WHERE LOWER(username)=LOWER(%s)
+                       AND telegram_id<>%s AND is_banned=FALSE LIMIT 1""", (target_name, uid))
+        target = cur.fetchone()
+        if not target:
+            return fail("لم يتم العثور على اللاعب. يجب أن يكون قد فتح النسخة التجريبية.")
+        opponent = int(target["telegram_id"])
+        cur.execute("""SELECT status FROM beta_access WHERE telegram_id=%s""", (opponent,))
+        access = cur.fetchone()
+        if not access or access["status"] != "approved":
+            return fail("صديقك لم يحصل على موافقة الدخول بعد.")
+        cur.execute("""SELECT id FROM beta_challenges WHERE
+                       (player_one=%s OR player_two=%s OR player_one=%s OR player_two=%s)
+                       AND status IN ('pending','active') LIMIT 1""", (uid,uid,opponent,opponent))
+        if cur.fetchone():
+            return fail("أحد اللاعبين لديه تحدٍ قائم بالفعل.")
+        cur.execute("""INSERT INTO beta_challenges(player_one,player_two,status)
+                       VALUES(%s,%s,'pending') RETURNING id""", (uid, opponent))
+        challenge_id = cur.fetchone()["id"]
+        conn.commit()
+    return jsonify({"ok": True, "challenge_id": challenge_id})
+
+
+@app.post("/api/challenge/accept")
+def challenge_accept():
+    user, row, response = auth()
+    if response:
+        return response
+    uid = int(user["id"])
+    import secrets
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT * FROM beta_challenges WHERE player_two=%s AND status='pending'
+                       ORDER BY created_at DESC LIMIT 1 FOR UPDATE""", (uid,))
+        ch = cur.fetchone()
+        if not ch:
+            return fail("لا يوجد تحدٍ بانتظار قبولك.")
+        cur.execute("""UPDATE beta_challenges SET status='active',secret_number=%s,
+                       current_turn=player_one,deadline=NOW()+INTERVAL '120 seconds'
+                       WHERE id=%s""", (secrets.randbelow(100)+1, ch["id"]))
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/challenge/decline")
+def challenge_decline():
+    user, row, response = auth()
+    if response:
+        return response
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE beta_challenges SET status='declined',finished_at=NOW()
+                       WHERE player_two=%s AND status='pending'""", (uid,))
+        changed = cur.rowcount
+        conn.commit()
+    if not changed:
+        return fail("لا يوجد تحدٍ لرفضه.")
+    return jsonify({"ok": True})
+
+
+@app.post("/api/challenge/guess")
 def challenge_guess():
-    user, role = require_player()
-
-    if not user:
-        return error("الحساب غير مصرح له", 403)
-
-    payload = request.get_json(silent=True) or {}
-
+    user, row, response = auth()
+    if response:
+        return response
+    body = request.get_json(silent=True) or {}
     try:
-        cid = int(payload.get("challenge_id"))
-        guess = int(payload.get("guess"))
+        guess = int(body.get("guess"))
     except (TypeError, ValueError):
-        return error("أدخل رقمًا صحيحًا")
-
+        return fail("أدخل رقمًا صحيحًا.")
     if not 1 <= guess <= 100:
-        return error("الرقم لازم يكون بين 1 و100")
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            challenge = challenge_for_user(cur, cid, user["id"])
-
-            if not challenge or challenge["status"] != "active":
-                return error("التحدي غير نشط", 409)
-
-            cur.execute("SELECT NOW() AS now")
-            now = cur.fetchone()["now"]
-
-            if challenge["expires_at"] and challenge["expires_at"] <= now:
-                cur.execute("""
-                    UPDATE beta_challenges
-                    SET status = 'expired', finished_at = NOW()
-                    WHERE id = %s
-                """, (cid,))
-                return error("انتهى وقت التحدي", 409)
-
-            if int(challenge["current_turn"] or 0) != int(user["id"]):
-                return error("انتظر دورك", 409)
-
-            attempt = int(challenge["guesses"]) + 1
-            secret = int(challenge["secret_number"])
-
-            won = guess == secret
-            finished = won or attempt >= 6
-
-            if won:
-                winner = int(user["id"])
-                status = "won"
-
-                cur.execute("""
-                    UPDATE beta_profiles
-                    SET points = points + 13,
-                        xp = xp + 100
-                    WHERE telegram_id = %s
-                """, (winner,))
-            elif finished:
-                winner = None
-                status = "draw"
-            else:
-                winner = None
-                status = "active"
-
-            next_turn = None
-
-            if not finished:
-                next_turn = (
-                    challenge["friend_id"]
-                    if int(user["id"]) == int(challenge["owner_id"])
-                    else challenge["owner_id"]
-                )
-
-            if int(user["id"]) == int(challenge["owner_id"]):
-                cur.execute("""
-                    UPDATE beta_challenges
-                    SET guesses = %s,
-                        owner_guesses = owner_guesses + 1,
-                        current_turn = %s,
-                        status = %s,
-                        winner_id = %s,
-                        finished_at = CASE
-                            WHEN %s THEN NOW()
-                            ELSE finished_at
-                        END
-                    WHERE id = %s
-                    RETURNING *
-                """, (
-                    attempt, next_turn, status, winner, finished, cid
-                ))
-            else:
-                cur.execute("""
-                    UPDATE beta_challenges
-                    SET guesses = %s,
-                        friend_guesses = friend_guesses + 1,
-                        current_turn = %s,
-                        status = %s,
-                        winner_id = %s,
-                        finished_at = CASE
-                            WHEN %s THEN NOW()
-                            ELSE finished_at
-                        END
-                    WHERE id = %s
-                    RETURNING *
-                """, (
-                    attempt, next_turn, status, winner, finished, cid
-                ))
-
-            updated = cur.fetchone()
-
-    if won:
-        message = "صحيح! فزت بالتحدي 🏆 +13 نقطة و100 XP"
-    elif finished:
-        message = f"انتهت المحاولات بالتعادل. الرقم كان {secret}"
-    else:
-        message = (
-            "الرقم أكبر ⬆️"
-            if guess < secret
-            else "الرقم أصغر ⬇️"
-        )
-
-    return jsonify({
-        "message": message,
-        "challenge": challenge_payload(updated),
-        "won": won,
-        "finished": finished
-    })
+        return fail("الرقم يجب أن يكون بين 1 و100.")
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT * FROM beta_challenges WHERE
+                       (player_one=%s OR player_two=%s) AND status='active'
+                       ORDER BY created_at DESC LIMIT 1 FOR UPDATE""", (uid,uid))
+        ch = cur.fetchone()
+        if not ch:
+            return fail("لا يوجد تحدٍ نشط.")
+        if ch["current_turn"] != uid:
+            return fail("انتظر دور صديقك.")
+        if ch["deadline"] and ch["deadline"] < datetime.now(timezone.utc):
+            cur.execute("""UPDATE beta_challenges SET status='expired',finished_at=NOW()
+                           WHERE id=%s""", (ch["id"],))
+            conn.commit()
+            return fail("انتهى وقت التحدي.")
+        target = int(ch["secret_number"])
+        attempts_col = "player_one_attempts" if uid == int(ch["player_one"]) else "player_two_attempts"
+        attempts = int(ch.get(attempts_col) or 0) + 1
+        won = guess == target
+        other = int(ch["player_two"] if uid == int(ch["player_one"]) else ch["player_one"])
+        if won:
+            cur.execute("""UPDATE beta_challenges SET status='finished',winner=%s,
+                           finished_at=NOW() WHERE id=%s""", (uid,ch["id"]))
+            cur.execute("UPDATE beta_profiles SET points=points+13,xp=xp+100 WHERE telegram_id=%s", (uid,))
+            record_history(cur, uid, "friends", other, "win", 13, 100, {"challenge_id": int(ch["id"])})
+            cur.execute("UPDATE beta_profiles SET points=points,xp=xp WHERE telegram_id=%s", (other,))
+            record_history(cur, other, "friends", uid, "loss", 0, 0, {"challenge_id": int(ch["id"])})
+        elif attempts >= 6:
+            cur.execute("""UPDATE beta_challenges SET status='finished',winner=%s,
+                           finished_at=NOW(),%s=%s WHERE id=%s""",
+                        (other, attempts_col, attempts, ch["id"]))
+            cur.execute("UPDATE beta_profiles SET points=points+13,xp=xp+100 WHERE telegram_id=%s", (other,))
+            record_history(cur, other, "friends", uid, "win", 13, 100, {"challenge_id": int(ch["id"])})
+            record_history(cur, uid, "friends", other, "loss", 0, 0, {"challenge_id": int(ch["id"])})
+        else:
+            cur.execute(f"""UPDATE beta_challenges SET {attempts_col}=%s,current_turn=%s
+                            WHERE id=%s""", (attempts, other, ch["id"]))
+        conn.commit()
+    return jsonify({"ok": True, "hint": "أكبر" if guess < target else "أصغر" if guess > target else "صحيح",
+                    "won": won, "ended": won or attempts >= 6, "number": target if won or attempts >= 6 else None})
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user or not update.message:
+@app.get("/api/admin/requests")
+def admin_requests():
+    user, response = owner_only()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT * FROM beta_access WHERE status='pending' ORDER BY requested_at""")
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "requests": [dict(r) for r in rows]})
+
+
+@app.post("/api/admin/review")
+def admin_review():
+    user, response = owner_only()
+    if response:
+        return response
+    body = request.get_json(silent=True) or {}
+    try:
+        uid = int(body.get("telegram_id"))
+    except (TypeError, ValueError):
+        return fail("رقم الحساب غير صحيح.")
+    status = "approved" if body.get("approve") else "rejected"
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE beta_access SET status=%s,reviewed_at=NOW(),reviewed_by=%s
+                       WHERE telegram_id=%s""", (status, int(user["id"]), uid))
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/teams")
+def teams_list():
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT t.id,t.name,t.leader_id,COUNT(m.telegram_id) members
+                       FROM beta_teams t LEFT JOIN beta_team_members m ON m.team_id=t.id
+                       GROUP BY t.id ORDER BY t.created_at DESC""")
+        teams = cur.fetchall()
+        cur.execute("""SELECT t.id,t.name,t.leader_id FROM beta_team_members m
+                       JOIN beta_teams t ON t.id=m.team_id WHERE m.telegram_id=%s""", (int(user["id"]),))
+        mine = cur.fetchone()
+    return jsonify({"ok": True, "teams": [dict(t) for t in teams], "my_team": dict(mine) if mine else None})
+
+
+@app.post("/api/teams/create")
+def teams_create():
+    user, row, response = auth()
+    if response:
+        return response
+    name = str((request.get_json(silent=True) or {}).get("name", "")).strip()[:32]
+    if len(name) < 3:
+        return fail("اسم الفريق يجب أن يكون 3 أحرف على الأقل.")
+    uid = int(user["id"])
+    try:
+        with db() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM beta_team_members WHERE telegram_id=%s", (uid,))
+            if cur.fetchone():
+                return fail("أنت عضو في فريق بالفعل.")
+            cur.execute("INSERT INTO beta_teams(name,leader_id) VALUES(%s,%s) RETURNING id", (name,uid))
+            tid = cur.fetchone()["id"]
+            cur.execute("INSERT INTO beta_team_members(team_id,telegram_id) VALUES(%s,%s)", (tid,uid))
+            conn.commit()
+        return jsonify({"ok": True, "team_id": tid})
+    except psycopg2.IntegrityError:
+        return fail("اسم الفريق مستخدم أو أنك عضو بفريق آخر.")
+
+
+@app.post("/api/teams/join")
+def teams_join():
+    user, row, response = auth()
+    if response:
+        return response
+    body = request.get_json(silent=True) or {}
+    uid = int(user["id"])
+    try:
+        with db() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM beta_team_members WHERE telegram_id=%s", (uid,))
+            if cur.fetchone():
+                return fail("أنت عضو في فريق بالفعل.")
+            cur.execute("SELECT id FROM beta_teams WHERE id=%s OR LOWER(name)=LOWER(%s)",
+                        (body.get("team_id") or -1, str(body.get("name") or "")))
+            team = cur.fetchone()
+            if not team:
+                return fail("الفريق غير موجود.")
+            cur.execute("SELECT COUNT(*) n FROM beta_team_members WHERE team_id=%s", (team["id"],))
+            if cur.fetchone()["n"] >= 4:
+                return fail("الفريق مكتمل؛ الحد الأقصى 4 أعضاء.")
+            cur.execute("INSERT INTO beta_team_members(team_id,telegram_id) VALUES(%s,%s)", (team["id"],uid))
+            conn.commit()
+        return jsonify({"ok": True})
+    except psycopg2.IntegrityError:
+        return fail("تعذر الانضمام؛ تحقق من عضويتك الحالية.")
+
+
+@app.post("/api/teams/leave")
+def teams_leave():
+    user, row, response = auth()
+    if response:
+        return response
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT team_id FROM beta_team_members WHERE telegram_id=%s", (uid,))
+        membership = cur.fetchone()
+        if not membership:
+            return fail("أنت لست في فريق.")
+        cur.execute("DELETE FROM beta_team_members WHERE team_id=%s AND telegram_id=%s",
+                    (membership["team_id"],uid))
+        cur.execute("SELECT telegram_id FROM beta_team_members WHERE team_id=%s ORDER BY joined_at LIMIT 1",
+                    (membership["team_id"],))
+        next_leader = cur.fetchone()
+        if next_leader:
+            cur.execute("UPDATE beta_teams SET leader_id=%s WHERE id=%s",
+                        (next_leader["telegram_id"],membership["team_id"]))
+        else:
+            cur.execute("DELETE FROM beta_teams WHERE id=%s", (membership["team_id"],))
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/tournaments")
+def tournaments_list():
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT t.*,COUNT(e.telegram_id) entrants,
+                       BOOL_OR(e.telegram_id=%s) joined
+                       FROM beta_tournaments t LEFT JOIN beta_tournament_entries e
+                       ON e.tournament_id=t.id GROUP BY t.id ORDER BY t.created_at DESC""", (int(user["id"]),))
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "tournaments": [dict(r) for r in rows]})
+
+
+@app.post("/api/tournaments/join")
+def tournament_join():
+    user, row, response = auth()
+    if response:
+        return response
+    tid = (request.get_json(silent=True) or {}).get("tournament_id")
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT status FROM beta_tournaments WHERE id=%s", (tid,))
+        tournament = cur.fetchone()
+        if not tournament or tournament["status"] != "open":
+            return fail("التسجيل في هذه البطولة مغلق.")
+        cur.execute("INSERT INTO beta_tournament_entries(tournament_id,telegram_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",
+                    (tid,uid))
+        conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/tournaments/<int:tid>/ranking")
+def tournament_ranking(tid):
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT p.telegram_id,p.username,p.display_name,p.points,p.xp
+                       FROM beta_tournament_entries e JOIN beta_profiles p ON p.telegram_id=e.telegram_id
+                       WHERE e.tournament_id=%s ORDER BY p.points DESC,p.xp DESC""", (tid,))
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "ranking": [dict(r) for r in rows],
+                    "ranking_basis": "ترتيب البطولة حسب نقاط اللاعبين الحالية"})
+
+
+@app.get("/api/shop")
+def shop():
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM beta_shop_items WHERE active=TRUE ORDER BY price")
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "items": [dict(r) for r in rows]})
+
+
+@app.post("/api/shop/buy")
+def shop_buy():
+    user, row, response = auth()
+    if response:
+        return response
+    item_id = str((request.get_json(silent=True) or {}).get("item_id", ""))
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM beta_shop_items WHERE id=%s AND active=TRUE", (item_id,))
+        item = cur.fetchone()
+        if not item:
+            return fail("العنصر غير متوفر.")
+        cur.execute("SELECT points FROM beta_profiles WHERE telegram_id=%s FOR UPDATE", (uid,))
+        player = cur.fetchone()
+        if int(player["points"]) < int(item["price"]):
+            return fail("نقاطك لا تكفي لشراء هذا العنصر.")
+        cur.execute("UPDATE beta_profiles SET points=points-%s WHERE telegram_id=%s", (item["price"],uid))
+        expiry = datetime.now(timezone.utc) + timedelta(hours=int(item["duration_hours"])) if item["duration_hours"] else None
+        cur.execute("""INSERT INTO beta_inventory(telegram_id,item_id,quantity,uses_remaining,expires_at)
+                       VALUES(%s,%s,1,%s,%s)""", (uid,item_id,item["uses"],expiry))
+        conn.commit()
+    return jsonify({"ok": True, "message": "تم الشراء بنجاح."})
+
+
+@app.get("/api/inventory")
+def inventory():
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT i.id,i.item_id,i.quantity,i.uses_remaining,i.expires_at,
+                       s.name,s.description FROM beta_inventory i JOIN beta_shop_items s ON s.id=i.item_id
+                       WHERE i.telegram_id=%s AND i.quantity>0 AND
+                       (i.expires_at IS NULL OR i.expires_at>NOW()) ORDER BY i.created_at DESC""",
+                    (int(user["id"]),))
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "items": [dict(r) for r in rows]})
+
+
+@app.post("/api/inventory/use")
+def inventory_use():
+    user, row, response = auth()
+    if response:
+        return response
+    inv_id = (request.get_json(silent=True) or {}).get("inventory_id")
+    uid = int(user["id"])
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT i.*,s.id item_key FROM beta_inventory i JOIN beta_shop_items s
+                       ON s.id=i.item_id WHERE i.id=%s AND i.telegram_id=%s
+                       AND i.quantity>0 AND (i.expires_at IS NULL OR i.expires_at>NOW())
+                       FOR UPDATE""", (inv_id,uid))
+        item = cur.fetchone()
+        if not item:
+            return fail("العنصر غير موجود أو انتهت صلاحيته.")
+        if item["item_id"] not in ("points_x2","xp_x2","hint","smart_hint"):
+            return fail("هذا العنصر غير قابل للاستخدام حاليًا.")
+        # Mark as used. Effects are consumed by the next solo game via a pending-use row.
+        cur.execute("""UPDATE beta_inventory SET uses_remaining=GREATEST(uses_remaining-1,0),
+                       quantity=CASE WHEN uses_remaining<=1 THEN 0 ELSE quantity END WHERE id=%s""", (inv_id,))
+        cur.execute("""CREATE TABLE IF NOT EXISTS beta_pending_boosts(
+                       telegram_id BIGINT NOT NULL,item_id TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())""")
+        cur.execute("INSERT INTO beta_pending_boosts(telegram_id,item_id) VALUES(%s,%s)", (uid,item["item_id"]))
+        conn.commit()
+    return jsonify({"ok": True, "message": "تم تجهيز العنصر للعبة الفردية القادمة."})
+
+
+@app.get("/api/seasons")
+def seasons_list():
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM beta_seasons ORDER BY started_at DESC LIMIT 20")
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "seasons": [dict(r) for r in rows]})
+
+
+@app.get("/api/history")
+def history():
+    user, row, response = auth()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT * FROM beta_match_history WHERE telegram_id=%s
+                       ORDER BY created_at DESC LIMIT 50""", (int(user["id"]),))
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "history": [dict(r) for r in rows]})
+
+
+@app.get("/api/admin/stats")
+def admin_stats():
+    user, response = owner_only()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) players,COALESCE(SUM(points),0) points,COALESCE(SUM(xp),0) xp FROM beta_profiles")
+        totals = cur.fetchone()
+        cur.execute("SELECT status,COUNT(*) n FROM beta_access GROUP BY status")
+        access = cur.fetchall()
+        cur.execute("SELECT COUNT(*) n FROM beta_match_history")
+        matches = cur.fetchone()["n"]
+    return jsonify({"ok": True, "totals": dict(totals), "access": [dict(x) for x in access], "matches": matches})
+
+
+@app.get("/api/admin/players")
+def admin_players():
+    user, response = owner_only()
+    if response:
+        return response
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT p.*,a.status access_status FROM beta_profiles p
+                       LEFT JOIN beta_access a ON a.telegram_id=p.telegram_id
+                       ORDER BY p.created_at DESC LIMIT 200""")
+        rows = cur.fetchall()
+    return jsonify({"ok": True, "players": [dict(r) for r in rows]})
+
+
+@app.post("/api/admin/points")
+def admin_points():
+    user, response = owner_only()
+    if response:
+        return response
+    body = request.get_json(silent=True) or {}
+    try:
+        uid, amount = int(body.get("telegram_id")), int(body.get("amount"))
+    except (TypeError, ValueError):
+        return fail("البيانات غير صحيحة.")
+    if abs(amount) > 100000:
+        return fail("المبلغ أكبر من الحد المسموح.")
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE beta_profiles SET points=GREATEST(0,points+%s) WHERE telegram_id=%s", (amount,uid))
+        changed = cur.rowcount
+        conn.commit()
+    return jsonify({"ok": bool(changed)})
+
+
+@app.post("/api/admin/ban")
+def admin_ban():
+    user, response = owner_only()
+    if response:
+        return response
+    body = request.get_json(silent=True) or {}
+    try:
+        uid = int(body.get("telegram_id"))
+    except (TypeError, ValueError):
+        return fail("رقم الحساب غير صحيح.")
+    if uid == OWNER_ID:
+        return fail("لا يمكن إيقاف حساب المالك.")
+    banned = bool(body.get("banned", True))
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE beta_profiles SET is_banned=%s WHERE telegram_id=%s", (banned,uid))
+        changed = cur.rowcount
+        conn.commit()
+    return jsonify({"ok": bool(changed)})
+
+
+@app.post("/api/admin/season/create")
+def admin_season_create():
+    user, response = owner_only()
+    if response:
+        return response
+    name = str((request.get_json(silent=True) or {}).get("name","")).strip()[:60]
+    if not name:
+        return fail("اكتب اسم الموسم.")
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO beta_seasons(name) VALUES(%s) RETURNING id", (name,))
+        sid = cur.fetchone()["id"]
+        conn.commit()
+    return jsonify({"ok": True, "season_id": sid})
+
+
+@app.post("/api/admin/season/end")
+def admin_season_end():
+    user, response = owner_only()
+    if response:
+        return response
+    sid = (request.get_json(silent=True) or {}).get("season_id")
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM beta_seasons WHERE id=%s FOR UPDATE", (sid,))
+        season = cur.fetchone()
+        if not season:
+            return fail("الموسم غير موجود.")
+        if season["deduction_applied"] or season["status"] == "ended":
+            return fail("تم إنهاء هذا الموسم وتطبيق الخصم سابقًا.")
+        cur.execute("""INSERT INTO beta_season_deductions(season_id,telegram_id,old_points,new_points)
+                       SELECT %s,telegram_id,points,FLOOR(points*0.8)::INTEGER FROM beta_profiles
+                       ON CONFLICT(season_id,telegram_id) DO NOTHING""", (sid,))
+        cur.execute("""UPDATE beta_profiles SET points=FLOOR(points*0.8)::INTEGER
+                       WHERE telegram_id IN (SELECT telegram_id FROM beta_season_deductions WHERE season_id=%s)""", (sid,))
+        cur.execute("""UPDATE beta_seasons SET status='ended',ended_at=NOW(),deduction_applied=TRUE
+                       WHERE id=%s AND deduction_applied=FALSE""", (sid,))
+        conn.commit()
+    return jsonify({"ok": True, "message": "انتهى الموسم وطُبّق خصم 20% مرة واحدة."})
+
+
+@app.post("/api/admin/tournament/create")
+def admin_tournament_create():
+    user, response = owner_only()
+    if response:
+        return response
+    name = str((request.get_json(silent=True) or {}).get("name","")).strip()[:60]
+    if not name:
+        return fail("اكتب اسم البطولة.")
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO beta_tournaments(name,created_by) VALUES(%s,%s) RETURNING id",
+                    (name,int(user["id"])))
+        tid = cur.fetchone()["id"]
+        conn.commit()
+    return jsonify({"ok": True, "tournament_id": tid})
+
+
+@app.post("/api/admin/tournament/end")
+def admin_tournament_end():
+    user, response = owner_only()
+    if response:
+        return response
+    tid = (request.get_json(silent=True) or {}).get("tournament_id")
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE beta_tournaments SET status='ended',ended_at=NOW()
+                       WHERE id=%s AND status='open'""", (tid,))
+        changed = cur.rowcount
+        conn.commit()
+    if not changed:
+        return fail("البطولة غير موجودة أو منتهية.")
+    return jsonify({"ok": True})
+
+
+async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if uid == OWNER_ID:
+        keyboard = [[InlineKeyboardButton("فتح GUESS ARENA BETA", web_app=WebAppInfo(url=WEBAPP_URL))]] if WEBAPP_URL else []
+        await update.message.reply_text("لوحة GUESS ARENA BETA جاهزة.", reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None)
         return
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO beta_access(telegram_id,username,display_name,status)
+                       VALUES(%s,%s,%s,'pending')
+                       ON CONFLICT(telegram_id) DO UPDATE SET username=EXCLUDED.username,
+                       display_name=EXCLUDED.display_name""",
+                    (uid, update.effective_user.username, update.effective_user.full_name))
+        conn.commit()
+    await update.message.reply_text("تم تسجيل طلبك للنسخة التجريبية. انتظر موافقة المالك.")
 
-    tg_user = update.effective_user
-    uid = tg_user.id
 
-    if not OWNER_TELEGRAM_ID:
-        await update.message.reply_text(
-            "GUESS ARENA BETA يعمل.\n"
-            f"رقم حسابك: {uid}\n"
-            "ضع رقم المالك في OWNER_TELEGRAM_ID داخل Render."
-        )
+async def requests_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("هذه الميزة للمالك فقط.")
         return
-
-    if is_owner(uid):
-        keyboard = [[
-            InlineKeyboardButton(
-                "🎮 دخول GUESS ARENA BETA",
-                web_app=WebAppInfo(url=WEBAPP_URL)
-            )
-        ]]
-
-        await update.message.reply_text(
-            "أهلًا بك! النسخة التجريبية جاهزة.",
-            reply_markup=InlineKeyboardMarkup(keyboard)
-        )
-        return
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO beta_access
-                    (telegram_id, username, display_name, status)
-                VALUES (%s, %s, %s, 'pending')
-                ON CONFLICT (telegram_id) DO UPDATE SET
-                    username = EXCLUDED.username,
-                    display_name = EXCLUDED.display_name
-                RETURNING status
-            """, (uid, tg_user.username, user_display({
-                "first_name": tg_user.first_name,
-                "last_name": tg_user.last_name
-            })))
-
-            status = cur.fetchone()["status"]
-
-            if status == "approved":
-                cur.execute("""
-                    INSERT INTO beta_profiles
-                        (telegram_id, username, display_name)
-                    VALUES (%s, %s, %s)
-                    ON CONFLICT (telegram_id) DO UPDATE SET
-                        username = EXCLUDED.username,
-                        display_name = EXCLUDED.display_name
-                """, (
-                    uid,
-                    tg_user.username,
-                    user_display({
-                        "first_name": tg_user.first_name,
-                        "last_name": tg_user.last_name
-                    })
-                ))
-
-    if status == "approved":
-        keyboard = [[
-            InlineKeyboardButton(
-                "🎮 دخول GUESS ARENA BETA",
-                web_app=WebAppInfo(url=WEBAPP_URL)
-            )
-        ]]
-
-        await update.message.reply_text(
-            "تمت الموافقة على حسابك! ادخل إلى الساحة.",
-            reply_markup=InlineKeyboardMarkup(keyboard)
-        )
-    elif status == "rejected":
-        await update.message.reply_text(
-            "طلب دخولك مرفوض حاليًا."
-        )
-    else:
-        await update.message.reply_text(
-            "تم إرسال طلب الانضمام إلى صاحب النسخة. انتظر الموافقة."
-        )
-
-
-async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user or not update.message:
-        return
-
-    if not is_owner(update.effective_user.id):
-        await update.message.reply_text("هذا الأمر لصاحب النسخة فقط.")
-        return
-
-    if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text(
-            "الاستخدام: /approve رقم_حساب_اللاعب"
-        )
-        return
-
-    target_id = int(context.args[0])
-
-    if target_id == int(OWNER_TELEGRAM_ID):
-        await update.message.reply_text("هذا حسابك أنت.")
-        return
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT telegram_id, username, display_name
-                FROM beta_access
-                WHERE telegram_id = %s
-            """, (target_id,))
-
-            requested = cur.fetchone()
-
-            if not requested:
-                await update.message.reply_text(
-                    "لم أجد طلبًا لهذا الحساب. يجب أن يرسل /start للبوت أولًا."
-                )
-                return
-
-            cur.execute("""
-                UPDATE beta_access
-                SET status = 'approved', approved_at = NOW()
-                WHERE telegram_id = %s
-            """, (target_id,))
-
-            cur.execute("""
-                INSERT INTO beta_profiles
-                    (telegram_id, username, display_name)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (telegram_id) DO UPDATE SET
-                    username = EXCLUDED.username,
-                    display_name = EXCLUDED.display_name
-            """, (
-                target_id,
-                requested["username"],
-                requested["display_name"]
-            ))
-
-    await update.message.reply_text(
-        f"تم اعتماد اللاعب {target_id}. يستطيع الآن دخول النسخة."
-    )
-
-
-async def reject(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user or not update.message:
-        return
-
-    if not is_owner(update.effective_user.id):
-        await update.message.reply_text("هذا الأمر لصاحب النسخة فقط.")
-        return
-
-    if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text(
-            "الاستخدام: /reject رقم_حساب_اللاعب"
-        )
-        return
-
-    target_id = int(context.args[0])
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                UPDATE beta_access
-                SET status = 'rejected', approved_at = NULL
-                WHERE telegram_id = %s
-                RETURNING telegram_id
-            """, (target_id,))
-
-            if not cur.fetchone():
-                await update.message.reply_text("اللاعب غير موجود.")
-                return
-
-    await update.message.reply_text("تم رفض طلب اللاعب.")
-
-
-async def requests_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user or not update.message:
-        return
-
-    if not is_owner(update.effective_user.id):
-        await update.message.reply_text("هذا الأمر لصاحب النسخة فقط.")
-        return
-
-    with db() as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT telegram_id, username, display_name
-                FROM beta_access
-                WHERE status = 'pending'
-                ORDER BY requested_at ASC
-                LIMIT 30
-            """)
-            rows = cur.fetchall()
-
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("SELECT telegram_id,username,display_name FROM beta_access WHERE status='pending' ORDER BY requested_at")
+        rows = cur.fetchall()
     if not rows:
-        await update.message.reply_text("لا توجد طلبات انضمام معلقة.")
+        await update.message.reply_text("لا توجد طلبات معلقة.")
         return
-
-    lines = ["طلبات الانضمام:\n"]
-
-    for row in rows:
-        username = (
-            "@" + row["username"]
-            if row["username"]
-            else "بدون username"
-        )
-
-        lines.append(
-            f"{row['display_name']} — {username}\n"
-            f"ID: {row['telegram_id']}\n"
-            f"للموافقة: /approve {row['telegram_id']}\n"
-            f"للرفض: /reject {row['telegram_id']}\n"
-        )
-
-    await update.message.reply_text("\n".join(lines))
+    for r in rows:
+        await update.message.reply_text(
+            f"طلب جديد\nID: {r['telegram_id']}\n@{r.get('username') or 'بدون اسم'}\n{r.get('display_name') or ''}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("قبول", callback_data=f"approve:{r['telegram_id']}"),
+                InlineKeyboardButton("رفض", callback_data=f"reject:{r['telegram_id']}")
+            ]]))
 
 
-def run_web_server():
-    port = int(os.environ.get("PORT", "10000"))
-    server.run(
-        host="0.0.0.0",
-        port=port,
-        use_reloader=False
-    )
+async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    if q.from_user.id != OWNER_ID:
+        await q.edit_message_text("هذه الصلاحية للمالك فقط.")
+        return
+    action, uid_text = q.data.split(":", 1)
+    status = "approved" if action == "approve" else "rejected"
+    with db() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE beta_access SET status=%s,reviewed_at=NOW(),reviewed_by=%s
+                       WHERE telegram_id=%s""", (status,OWNER_ID,int(uid_text)))
+        conn.commit()
+    await q.edit_message_text("تم قبول الحساب." if status == "approved" else "تم رفض الطلب.")
+
+
+def run_bot():
+    import asyncio
+    try:
+        asyncio.set_event_loop(asyncio.new_event_loop())
+        bot = Application.builder().token(BOT_TOKEN).build()
+        bot.add_handler(CommandHandler("start", start_cmd))
+        bot.add_handler(CommandHandler("requests", requests_cmd))
+        from telegram.ext import CallbackQueryHandler
+        bot.add_handler(CallbackQueryHandler(review_callback, pattern=r"^(approve|reject):"))
+        bot.run_polling(drop_pending_updates=True)
+    except Exception:
+        log.exception("Telegram bot stopped")
+
+
+def run_flask():
+    app.run(host="0.0.0.0", port=PORT, use_reloader=False, threaded=True)
 
 
 def main():
     init_db()
-
-    threading.Thread(
-        target=run_web_server,
-        daemon=True
-    ).start()
-
-    bot_app = Application.builder().token(BOT_TOKEN).build()
-
-    bot_app.add_handler(CommandHandler("start", start))
-    bot_app.add_handler(CommandHandler("approve", approve))
-    bot_app.add_handler(CommandHandler("reject", reject))
-    bot_app.add_handler(CommandHandler("requests", requests_command))
-
-    log.info("Starting GUESS ARENA BETA")
-    bot_app.run_polling(drop_pending_updates=True)
+    threading.Thread(target=run_flask, daemon=True).start()
+    run_bot()
 
 
 if __name__ == "__main__":
