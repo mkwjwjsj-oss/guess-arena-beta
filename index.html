@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#080610">
+<title>GUESS ARENA BETA</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#080610;--panel:#151020;--purple:#a855f7;--gold:#f5c451;--muted:#a99db8;--line:#30243f}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 50% -10%,#32134b 0,#080610 48%);color:#fff;font-family:system-ui,-apple-system,sans-serif;min-height:100vh;padding:18px}
+.wrap{max-width:520px;margin:auto}.top{text-align:center;padding:18px 0}.logo{font-weight:1000;letter-spacing:2px;color:var(--gold);font-size:25px}.sub{color:var(--muted);font-size:12px;margin-top:5px}
+.card{background:linear-gradient(145deg,#1b1428,#100c19);border:1px solid var(--line);border-radius:20px;padding:17px;margin:12px 0;box-shadow:0 12px 35px #0005}
+h2{font-size:18px;margin:0 0 12px;color:var(--gold)}h3{margin:0 0 8px;font-size:15px}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}.stat{background:#0c0913;border:1px solid var(--line);border-radius:14px;text-align:center;padding:12px 5px}.num{font-size:22px;font-weight:900;color:var(--gold)}.small{font-size:11px;color:var(--muted)}
+button{border:0;border-radius:13px;padding:13px 15px;background:linear-gradient(100deg,#8b35d6,#5723a0);color:#fff;font-weight:800;font-size:14px;width:100%;margin-top:9px}
+button.gold{background:linear-gradient(100deg,#f3ca68,#bd8527);color:#211506}button.dark{background:#241a32;border:1px solid var(--line)}button:disabled{opacity:.45}
+input{width:100%;padding:14px;border-radius:12px;border:1px solid var(--line);background:#090711;color:#fff;font-size:18px;text-align:center;margin-top:8px}
+.hidden{display:none!important}.message{padding:12px;background:#0d0a15;border-radius:12px;color:#e7d8fa;margin-top:10px;min-height:42px}
+nav{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:12px 0}nav button{margin:0;padding:10px 4px;font-size:12px}
+.dots{display:flex;gap:7px;justify-content:center;margin:13px}.dot{width:12px;height:12px;border-radius:50%;background:#4b3c5b}.dot.used{background:var(--purple)}
+.item{border-bottom:1px solid var(--line);padding:9px 0;font-size:13px}.item:last-child{border:0}.tag{color:var(--gold);font-size:11px}
+.timer{font-size:28px;color:var(--gold);font-weight:900;text-align:center}.muted{color:var(--muted);font-size:12px;line-height:1.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top"><div class="logo">♛ GUESS ARENA</div><div class="sub">BETA PRIVATE ARENA</div></header>
+<div id="loading" class="card">جاري التحقق من حسابك...</div>
+<div id="denied" class="card hidden"><h2>الدخول غير مصرح</h2><p class="muted">هذه النسخة خاصة بصاحبها وصديق واحد معتمد فقط.</p></div>
+<div id="app" class="hidden">
+<section class="card">
+ <div class="row"><div><h3 id="hello">أهلًا بك</h3><div class="small" id="roleText">حساب تجريبي</div></div><div class="tag">BETA</div></div>
+ <div class="stats" style="margin-top:13px">
+  <div class="stat"><div class="num" id="points">0</div><div class="small">النقاط</div></div>
+  <div class="stat"><div class="num" id="xp">0</div><div class="small">الخبرة</div></div>
+  <div class="stat"><div class="num" id="level">1</div><div class="small">المستوى</div></div>
+ </div>
+</section>
+<nav id="ownerNav">
+ <button onclick="show('solo')">🎯 التخمين</button><button onclick="show('challenge')">⚔️ التحدي</button><button onclick="show('profile')">👤 الملف</button>
+ <button onclick="show('rank')">🏆 الترتيب</button><button onclick="daily()">🎁 اليومية</button><button onclick="show('challenge')">🔔 الإشعارات</button>
+</nav>
+<section id="friendOnly" class="card hidden"><h2>⚔️ ساحة التحدي</h2><p class="muted">صلاحيتك مخصصة لتحدي 1 ضد 1 فقط.</p></section>
+<section id="solo" class="card">
+ <h2>🎯 لعبة التخمين</h2><p class="muted">اختر رقمًا من 1 إلى 100. لديك 6 محاولات.</p>
+ <div class="dots" id="dots"></div><input id="guess" type="number" min="1" max="100" placeholder="اكتب تخمينك">
+ <button id="guessBtn" onclick="sendGuess()">إرسال التخمين</button><button id="newBtn" class="dark" onclick="newGame()">جولة جديدة</button>
+ <div id="soloMsg" class="message">ابدأ جولة جديدة للعب.</div>
+</section>
+<section id="challenge" class="card hidden">
+ <h2>⚔️ تحدي الأصدقاء</h2><p class="muted" id="challengeInfo">تحدَّ صديقك المعتمد. مدة المباراة دقيقتان، والأدوار بالتناوب.</p>
+ <button id="createChallenge" class="gold" onclick="createChallenge()">إرسال تحدي للصديق</button>
+ <button id="acceptChallenge" class="hidden" onclick="acceptChallenge()">قبول التحدي</button>
+ <div id="challengeGame" class="hidden">
+  <div class="timer" id="timer">02:00</div><div class="message" id="turnMsg"></div>
+  <input id="challengeGuess" type="number" min="1" max="100" placeholder="رقم من 1 إلى 100">
+  <button id="challengeGuessBtn" onclick="challengeGuess()">إرسال الرقم</button>
+ </div>
+ <div id="challengeMsg" class="message">لا يوجد تحدٍ مفتوح حاليًا.</div>
+</section>
+<section id="profile" class="card hidden"><h2>👤 الملف الشخصي</h2><div id="profileData" class="muted">اضغط تحديث لعرض إحصائياتك.</div><button onclick="loadProfile()">تحديث الملف</button></section>
+<section id="rank" class="card hidden"><h2>🏆 ترتيب اللاعبين</h2><div id="rankData" class="muted">اضغط لعرض الترتيب.</div><button onclick="loadRank()">عرض الترتيب</button></section>
+</div>
+</div>
+<script>
+const tg=window.Telegram&&window.Telegram.WebApp;
+if(tg){tg.ready();tg.expand();}
+const $=id=>document.getElementById(id);
+let role='owner',attempts=0,gameActive=false,challengeId=null,challengeEnd=null,timerHandle=null;
+function api(path,body={}){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':tg?tg.initData:''},body:JSON.stringify(body)}).then(async r=>{const d=await r.json();if(!r.ok)throw new Error(d.error||'حدث خطأ');return d;});}
+function stats(p){$('points').textContent=p.points??0;$('xp').textContent=p.xp??0;$('level').textContent=Math.floor((p.xp??0)/500)+1;}
+function show(id){['solo','challenge','profile','rank'].forEach(x=>$(x).classList.toggle('hidden',x!==id));}
+function setDots(n){attempts=n;$('dots').innerHTML=Array.from({length:6},(_,i)=>`<span class="dot ${i<n?'used':''}"></span>`).join('');}
+function msg(id,t){$(id).textContent=t;}
+async function boot(){
+ try{
+  const d=await api('/api/session');
+  role=d.role;stats(d.profile);$('hello').textContent='أهلًا، '+(d.profile.display_name||'لاعب');
+  $('loading').classList.add('hidden');$('app').classList.remove('hidden');
+  if(role==='friend'){$('ownerNav').classList.add('hidden');$('solo').classList.add('hidden');$('friendOnly').classList.remove('hidden');show('challenge');$('createChallenge').classList.add('hidden');$('challengeInfo').textContent='يمكنك قبول التحدي واللعب فقط.';}
+  else{startGame();}
+  refreshChallenge();
+ }catch(e){$('loading').classList.add('hidden');$('denied').classList.remove('hidden');}
+}
+async function startGame(){
+ try{const d=await api('/api/game/start');setDots(d.attempts);gameActive=true;$('guessBtn').disabled=false;$('guess').disabled=false;$('newBtn').disabled=true;msg('soloMsg',d.resumed?'تم استكمال جولتك السابقة.':'اخمن الرقم السري!');}
+ catch(e){msg('soloMsg',e.message);}
+}
+async function newGame(){try{const d=await api('/api/game/start');setDots(d.attempts);gameActive=true;$('guessBtn').disabled=false;$('guess').disabled=false;$('newBtn').disabled=true;msg('soloMsg','بدأت جولة جديدة!');}catch(e){msg('soloMsg',e.message);}}
+async function sendGuess(){
+ if(!gameActive)return;const v=$('guess').value;if(!v)return;
+ $('guessBtn').disabled=true;
+ try{const d=await api('/api/game/guess',{guess:v});setDots(d.attempts);msg('soloMsg',d.message);stats({points:d.points,xp:d.xp});
+  if(d.won||d.lost){gameActive=false;$('guess').disabled=true;$('newBtn').disabled=false;}
+ }catch(e){msg('soloMsg',e.message);}finally{if(gameActive)$('guessBtn').disabled=false;$('guess').value='';}
+}
+async function daily(){try{const d=await api('/api/daily');stats(d);alert(d.message);}catch(e){alert(e.message);}}
+async function loadProfile(){try{const d=await api('/api/profile');stats(d.profile);$('profileData').innerHTML=`المستوى: ${d.level}<br>المباريات: ${d.stats.total}<br>الفوز: ${d.stats.wins}<br>الخسارة: ${d.stats.losses}<br>نسبة الفوز: ${d.stats.win_rate}%<hr>`+d.history.map(x=>`<div class="item">جولة #${x.id} — ${x.status} — +${x.points_awarded} نقطة</div>`).join('');}catch(e){$('profileData').textContent=e.message;}}
+async function loadRank(){try{const d=await api('/api/leaderboard');$('rankData').innerHTML=d.players.map((p,i)=>`<div class="item">${i+1}. ${p.display_name} <span class="tag">${p.points} نقطة</span></div>`).join('')||'لا يوجد لاعبين بعد';}catch(e){$('rankData').textContent=e.message;}}
+async function createChallenge(){try{const d=await api('/api/challenge/create');msg('challengeMsg',d.message);challengeId=d.challenge_id;refreshChallenge();}catch(e){msg('challengeMsg',e.message);}}
+async function acceptChallenge(){try{const d=await api('/api/challenge/accept',{challenge_id:challengeId});challengeId=d.challenge.id;msg('challengeMsg','تم قبول التحدي!');refreshChallenge();}catch(e){msg('challengeMsg',e.message);}}
+async function refreshChallenge(){
+ try{const d=await api('/api/challenge/state',challengeId?{challenge_id:challengeId}:{});const c=d.challenge;if(!c){$('acceptChallenge').classList.add('hidden');return;}
+  challengeId=c.id;
+  if(c.status==='pending'){msg('challengeMsg',d.pending_for_me?'صديقك أرسل لك تحديًا. اضغط قبول!':'التحدي بانتظار قبول الصديق.');$('acceptChallenge').classList.toggle('hidden',!d.pending_for_me);$('challengeGame').classList.add('hidden');}
+  else if(c.status==='active'){$('acceptChallenge').classList.add('hidden');$('challengeGame').classList.remove('hidden');$('challengeGuessBtn').disabled=!c.my_turn;msg('turnMsg',c.my_turn?'دورك الآن!':'دور الخصم الآن.');challengeEnd=new Date(c.expires_at).getTime();runTimer();if(role==='owner'&&c.status==='active')$('createChallenge').disabled=true;}
+  else{ $('challengeGame').classList.add('hidden');$('createChallenge').disabled=false;msg('challengeMsg',c.status==='won'?(c.winner_id?'انتهى التحدي وتم تحديد الفائز 🏆':'انتهى التحدي'):'انتهى التحدي: '+c.status); }
+ }catch(e){msg('challengeMsg',e.message);}
+}
+function runTimer(){clearInterval(timerHandle);timerHandle=setInterval(()=>{let s=Math.max(0,Math.floor((challengeEnd-Date.now())/1000));$('timer').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');if(s<=0){clearInterval(timerHandle);refreshChallenge();}},1000);}
+async function challengeGuess(){const v=$('challengeGuess').value;if(!v)return;$('challengeGuessBtn').disabled=true;try{const d=await api('/api/challenge/guess',{challenge_id:challengeId,guess:v});msg('challengeMsg',d.message);$('challengeGuess').value='';if(d.won){stats({points:Number($('points').textContent)+13,xp:Number($('xp').textContent)+100});}await refreshChallenge();}catch(e){msg('challengeMsg',e.message);}finally{$('challengeGuessBtn').disabled=false;}}
+if(tg)boot();else{$('loading').textContent='افتح التطبيق من داخل بوت تيليجرام.';}
+setInterval(()=>{if(challengeId)refreshChallenge();},5000);
+</script>
+</body>
+</html>
