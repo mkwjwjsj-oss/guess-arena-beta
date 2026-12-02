@@ -7,467 +7,357 @@
 <meta name="theme-color" content="#080610">
 <title>GUESS ARENA BETA</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-
 <style>
-:root {
-  --bg:#080610;
-  --panel:#151020;
-  --purple:#9b5cff;
-  --gold:#ffc857;
-  --text:#fff;
-  --muted:#aaa0bb;
-  --border:#302442;
-}
+:root{--bg:#080610;--panel:#151020;--purple:#9b5cff;--gold:#ffc857;--text:#fff;--muted:#aaa0bb;--border:#302442}
 *{box-sizing:border-box}
-body{
-  margin:0;
-  background:radial-gradient(ellipse at top,#211038 0%,var(--bg) 60%);
-  color:var(--text);
-  font-family:Arial,sans-serif;
-  min-height:100vh;
-  padding:18px;
-}
+body{margin:0;background:radial-gradient(ellipse at top,#211038 0%,var(--bg) 60%);color:var(--text);font-family:Arial,sans-serif;min-height:100vh;padding:18px}
 .container{max-width:520px;margin:auto}
 header{text-align:center;padding:18px 0}
 .logo{font-size:29px;font-weight:900;color:var(--gold);letter-spacing:2px}
 .subtitle{color:var(--muted);font-size:13px;margin-top:7px}
-.card{
-  background:linear-gradient(145deg,#1b1428,#100d18);
-  border:1px solid var(--border);
-  border-radius:18px;
-  padding:17px;
-  margin:13px 0;
-  box-shadow:0 8px 25px #0005;
-}
+.card{background:linear-gradient(145deg,#1b1428,#100d18);border:1px solid var(--border);border-radius:18px;padding:17px;margin:13px 0;box-shadow:0 8px 25px #0005}
 h2{font-size:17px;margin:0 0 14px;color:var(--gold)}
 .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.stat{
-  background:#0d0a14;
-  border:1px solid var(--border);
-  border-radius:13px;
-  padding:13px;
-  text-align:center;
-}
+.stat{background:#0d0a14;border:1px solid var(--border);border-radius:13px;padding:13px;text-align:center}
 .stat strong{display:block;font-size:23px;color:var(--gold);margin-top:6px}
 .stat span{font-size:12px;color:var(--muted)}
-button,input{
-  width:100%;
-  border:0;
-  border-radius:12px;
-  padding:14px;
-  font-size:15px;
-  margin-top:9px;
-}
-button{
-  background:linear-gradient(100deg,#7436c9,#a65cff);
-  color:white;
-  font-weight:bold;
-  cursor:pointer;
-}
+button,input{width:100%;border:0;border-radius:12px;padding:14px;font-size:15px;margin-top:9px}
+button{background:linear-gradient(100deg,#7436c9,#a65cff);color:white;font-weight:bold;cursor:pointer}
 button.gold{background:linear-gradient(100deg,#bd8523,#ffd36c);color:#211500}
 button.secondary{background:#292034;border:1px solid var(--border)}
+button.danger{background:#7c263b}
 button:disabled{opacity:.4;cursor:not-allowed}
-input{
-  background:#0d0a14;
-  border:1px solid var(--border);
-  color:white;
-  text-align:center;
-  outline:none;
-}
-.message{
-  text-align:center;
-  color:var(--muted);
-  font-size:13px;
-  min-height:22px;
-  margin-top:10px;
-  white-space:pre-wrap;
-}
+input{background:#0d0a14;border:1px solid var(--border);color:white;text-align:center;outline:none}
+.message{text-align:center;color:var(--muted);font-size:13px;min-height:22px;margin-top:10px;white-space:pre-wrap}
 .hidden{display:none!important}
 .row{display:flex;gap:9px}
 .row button{flex:1}
-.player{
-  background:#0d0a14;
-  padding:12px;
-  border-radius:12px;
-  margin:8px 0;
-  border:1px solid var(--border);
-}
+.player{background:#0d0a14;padding:12px;border-radius:12px;margin:8px 0;border:1px solid var(--border)}
 .timer{text-align:center;font-size:27px;color:var(--gold);font-weight:bold}
 .badge{color:var(--purple);font-size:12px}
 footer{text-align:center;color:#766b84;font-size:11px;padding:20px}
 </style>
 </head>
-
 <body>
 <div class="container">
-
 <header>
-  <div class="logo">GUESS ARENA</div>
-  <div class="subtitle">BETA VERSION • ARENA ONLINE</div>
+<div class="logo">GUESS ARENA</div>
+<div class="subtitle">BETA VERSION • ARENA ONLINE</div>
 </header>
 
 <div id="loading" class="card">
-  <div class="message">جاري التحقق من حسابك...</div>
+<div class="message" id="loadingMessage">جاري التحقق من حسابك...</div>
 </div>
 
 <main id="app" class="hidden">
+<section class="card">
+<h2 id="welcome">أهلاً بك في الساحة</h2>
+<div class="stats">
+<div class="stat"><span>النقاط</span><strong id="points">0</strong></div>
+<div class="stat"><span>الخبرة XP</span><strong id="xp">0</strong></div>
+</div>
+</section>
 
-  <section class="card">
-    <h2 id="welcome">أهلاً بك في الساحة</h2>
-    <div class="stats">
-      <div class="stat">
-        <span>النقاط</span>
-        <strong id="points">0</strong>
-      </div>
-      <div class="stat">
-        <span>الخبرة XP</span>
-        <strong id="xp">0</strong>
-      </div>
-    </div>
-  </section>
+<section id="adminCard" class="card hidden">
+<h2>🛡️ طلبات الانضمام</h2>
+<button class="gold" onclick="loadRequests()">تحديث الطلبات</button>
+<div id="requestsList" class="message"></div>
+</section>
 
-  <section class="card">
-    <h2>🎯 لعبة التخمين</h2>
-    <p class="message">خمّن الرقم من 1 إلى 100</p>
-    <input id="guessInput" type="number" min="1" max="100" placeholder="اكتب رقمك هنا">
-    <button id="guessBtn" onclick="makeGuess()">إرسال التخمين</button>
-    <div id="gameMessage" class="message"></div>
-    <button class="secondary" onclick="startGame()">لعبة جديدة</button>
-  </section>
+<section class="card">
+<h2>🎯 لعبة التخمين</h2>
+<p class="message">خمّن الرقم من 1 إلى 100</p>
+<input id="guessInput" type="number" min="1" max="100" placeholder="اكتب رقمك هنا">
+<button id="guessBtn" onclick="makeGuess()">إرسال التخمين</button>
+<div id="gameMessage" class="message"></div>
+<button class="secondary" onclick="startGame()">لعبة جديدة</button>
+</section>
 
-  <section class="card">
-    <h2>👫 تحديات الأصدقاء</h2>
-    <p class="message">تحدَّ صديقك في مباراة مدتها دقيقتان!</p>
-    <input id="friendUsername" placeholder="اسم المستخدم بدون @">
-    <button onclick="createChallenge()">إرسال تحدي</button>
+<section class="card">
+<h2>👫 تحديات الأصدقاء</h2>
+<p class="message">تحدَّ لاعبًا معتمدًا في مباراة مدتها دقيقتان!</p>
+<input id="friendUsername" placeholder="اسم المستخدم بدون @">
+<button onclick="createChallenge()">إرسال تحدي</button>
+<div id="challengeBox" class="hidden">
+<div class="player">
+<div id="challengeStatus">بانتظار التحدي...</div>
+<div class="timer" id="timer">02:00</div>
+</div>
+<div id="challengeActions" class="hidden">
+<div class="row">
+<button class="gold" onclick="acceptChallenge()">قبول</button>
+<button class="danger" onclick="declineChallenge()">رفض</button>
+</div>
+</div>
+<input id="challengeGuessInput" type="number" min="1" max="100" placeholder="تخمينك">
+<button id="challengeGuessBtn" onclick="sendChallengeGuess()">إرسال التخمين</button>
+<div id="challengeMessage" class="message"></div>
+</div>
+</section>
 
-    <div id="challengeBox" class="hidden">
-      <div class="player">
-        <div id="challengeStatus">بانتظار التحدي...</div>
-        <div class="timer" id="timer">02:00</div>
-      </div>
+<section class="card">
+<h2>🎁 المكافأة اليومية</h2>
+<button class="gold" onclick="claimDaily()">استلام المكافأة</button>
+<div id="dailyMessage" class="message"></div>
+</section>
 
-      <div id="challengeActions">
-        <div class="row">
-          <button class="gold" onclick="acceptChallenge()">قبول</button>
-          <button class="secondary" onclick="declineChallenge()">رفض</button>
-        </div>
-      </div>
-
-      <input id="challengeGuessInput" type="number" min="1" max="100" placeholder="تخمينك">
-      <button id="challengeGuessBtn" onclick="sendChallengeGuess()">إرسال التخمين</button>
-      <div id="challengeMessage" class="message"></div>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>🎁 المكافأة اليومية</h2>
-    <button class="gold" onclick="claimDaily()">استلام المكافأة</button>
-    <div id="dailyMessage" class="message"></div>
-  </section>
-
-  <section class="card">
-    <h2>🏆 لوحة المتصدرين</h2>
-    <button class="secondary" onclick="loadLeaderboard()">تحديث القائمة</button>
-    <div id="leaderboard"></div>
-  </section>
-
-  <div id="globalMessage" class="message"></div>
+<section class="card">
+<h2>🏆 لوحة المتصدرين</h2>
+<button class="secondary" onclick="loadLeaderboard()">تحديث القائمة</button>
+<div id="leaderboard"></div>
+</section>
+<div id="globalMessage" class="message"></div>
 </main>
-
 <footer>GUESS ARENA © BETA</footer>
 </div>
 
 <script>
-const tg = window.Telegram?.WebApp;
-if (tg) {
-  tg.ready();
-  tg.expand();
+const tg=window.Telegram?.WebApp;
+if(tg){tg.ready();tg.expand();}
+
+let profile=null;
+let currentGame=null;
+let challengeId=null;
+let challengeTimer=null;
+let pollingTimer=null;
+let deadline=null;
+let refreshing=false;
+let myRole="player";
+
+const $=id=>document.getElementById(id);
+
+function showMessage(id,text){$(id).textContent=text||"";}
+
+async function api(path,method="GET",body=null){
+const headers={"Content-Type":"application/json"};
+if(tg?.initData)headers["X-Telegram-Init-Data"]=tg.initData;
+const response=await fetch(path,{method,headers,body:body?JSON.stringify(body):null});
+let data;
+try{data=await response.json();}
+catch{throw new Error("استجابة غير مفهومة من الخادم");}
+if(!response.ok||data.ok===false)throw new Error(data.error||data.message||"حدث خطأ");
+return data;
 }
 
-let profile = null;
-let currentGame = null;
-let challengeId = null;
-let challengeTimer = null;
-let pollingTimer = null;
-let deadline = null;
-let refreshing = false;
-
-const $ = id => document.getElementById(id);
-
-function showMessage(id, text) {
-  $(id).textContent = text || "";
+function updateProfile(data){
+profile=data.profile||data;
+$("welcome").textContent="أهلاً، "+(profile.display_name||profile.first_name||profile.username||"لاعب");
+$("points").textContent=profile.points??0;
+$("xp").textContent=profile.xp??0;
 }
 
-async function api(path, method="GET", body=null) {
-  const headers = {"Content-Type":"application/json"};
-  if (tg?.initData) headers["X-Telegram-Init-Data"] = tg.initData;
-
-  const response = await fetch(path, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : null
-  });
-
-  let data;
-  try { data = await response.json(); }
-  catch { throw new Error("استجابة غير مفهومة من الخادم"); }
-
-  if (!response.ok || data.ok === false) {
-    throw new Error(data.error || data.message || "حدث خطأ في الطلب");
-  }
-  return data;
+async function boot(){
+try{
+if(!tg?.initData)throw new Error("افتح التطبيق من داخل بوت تيليجرام");
+const data=await api("/api/session","POST",{});
+myRole=data.role||"player";
+updateProfile(data);
+$("loading").classList.add("hidden");
+$("app").classList.remove("hidden");
+if(myRole==="owner")$("adminCard").classList.remove("hidden");
+await startGame();
+await loadLeaderboard();
+await refreshChallenge();
+if(myRole==="owner")await loadRequests();
+if(pollingTimer)clearInterval(pollingTimer);
+pollingTimer=setInterval(()=>{
+if(!refreshing)refreshChallenge();
+},4000);
+}catch(error){
+$("loadingMessage").textContent=error.message;
+}
 }
 
-function updateProfile(data) {
-  profile = data.profile || data;
-  $("welcome").textContent = "أهلاً، " + (profile.first_name || profile.username || "لاعب");
-  $("points").textContent = profile.points ?? 0;
-  $("xp").textContent = profile.xp ?? 0;
+async function startGame(){
+try{
+const data=await api("/api/game/start","POST",{});
+currentGame=data;
+showMessage("gameMessage",data.resumed?"تمت استعادة جولتك السابقة.":"بدأت لعبة جديدة!");
+$("guessInput").value="";
+$("guessBtn").disabled=false;
+}catch(error){showMessage("gameMessage",error.message);}
 }
 
-async function boot() {
-  try {
-    if (!tg?.initData) {
-      throw new Error("افتح التطبيق من داخل بوت تيليجرام");
-    }
-
-    const data = await api("/api/session", "POST", {});
-    updateProfile(data);
-    $("loading").classList.add("hidden");
-    $("app").classList.remove("hidden");
-
-    await startGame();
-    await loadLeaderboard();
-    await refreshChallenge();
-
-    if (pollingTimer) clearInterval(pollingTimer);
-    pollingTimer = setInterval(() => {
-      if (!refreshing) refreshChallenge();
-    }, 5000);
-
-  } catch (error) {
-    $("loading").innerHTML =
-      '<div class="message">' + escapeHTML(error.message) +
-      '<br><br>تأكد من إعداد WEBAPP_URL وفتح التطبيق من البوت.</div>';
-  }
+async function makeGuess(){
+const value=Number($("guessInput").value);
+if(!Number.isInteger(value)||value<1||value>100)return showMessage("gameMessage","اكتب رقمًا من 1 إلى 100");
+$("guessBtn").disabled=true;
+try{
+const data=await api("/api/game/guess","POST",{guess:value,game_id:currentGame?.game_id});
+showMessage("gameMessage",data.message||"تم تسجيل التخمين");
+if(data.profile)updateProfile(data);
+else if(data.points!==undefined){$("points").textContent=data.points;$("xp").textContent=data.xp;}
+if(data.status==="won"||data.status==="lost"||data.finished)$("guessBtn").disabled=true;
+else $("guessBtn").disabled=false;
+}catch(error){showMessage("gameMessage",error.message);$("guessBtn").disabled=false;}
 }
 
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, c => ({
-    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
-  })[c]);
+async function claimDaily(){
+try{
+const data=await api("/api/daily","POST",{});
+showMessage("dailyMessage",data.message||"تم استلام المكافأة");
+if(data.profile)updateProfile(data);
+}catch(error){showMessage("dailyMessage",error.message);}
 }
 
-async function startGame() {
-  try {
-    const data = await api("/api/game/start", "POST", {});
-    currentGame = data;
-    showMessage("gameMessage", "بدأت لعبة جديدة! حاول تخمين الرقم.");
-    $("guessInput").value = "";
-    $("guessBtn").disabled = false;
-  } catch(error) {
-    showMessage("gameMessage", error.message);
-  }
+async function loadLeaderboard(){
+try{
+const data=await api("/api/leaderboard","POST",{});
+const list=data.players||[];
+$("leaderboard").innerHTML="";
+if(!list.length){$("leaderboard").textContent="لا يوجد لاعبون حتى الآن.";return;}
+list.forEach((player,index)=>{
+const div=document.createElement("div");
+div.className="player";
+div.textContent=`${index+1}. ${player.display_name||player.username||"لاعب"} — ${player.points??0} نقطة`;
+$("leaderboard").appendChild(div);
+});
+}catch(error){$("leaderboard").textContent=error.message;}
 }
 
-async function makeGuess() {
-  const value = Number($("guessInput").value);
-  if (!Number.isInteger(value) || value < 1 || value > 100) {
-    return showMessage("gameMessage", "اكتب رقمًا من 1 إلى 100");
-  }
-
-  $("guessBtn").disabled = true;
-  try {
-    const data = await api("/api/game/guess", "POST", {
-      guess:value,
-      game_id:currentGame?.game_id
-    });
-
-    showMessage("gameMessage",
-      data.message || data.result || "تم تسجيل التخمين");
-
-    if (data.profile) updateProfile(data);
-    if (data.status === "won" || data.status === "lost" || data.finished) {
-      $("guessBtn").disabled = true;
-    } else {
-      $("guessBtn").disabled = false;
-    }
-  } catch(error) {
-    showMessage("gameMessage", error.message);
-    $("guessBtn").disabled = false;
-  }
+async function loadRequests(){
+if(myRole!=="owner")return;
+try{
+const data=await api("/api/admin/requests","POST",{});
+const list=data.requests||[];
+$("requestsList").innerHTML="";
+if(!list.length){$("requestsList").textContent="لا توجد طلبات معلقة.";return;}
+list.forEach(item=>{
+const box=document.createElement("div");
+box.className="player";
+const title=document.createElement("div");
+title.textContent=(item.display_name||"لاعب")+" — "+(item.username?"@"+item.username:"بدون اسم مستخدم")+" — "+item.telegram_id;
+box.appendChild(title);
+const row=document.createElement("div");
+row.className="row";
+const yes=document.createElement("button");
+yes.className="gold";
+yes.textContent="موافقة";
+yes.onclick=()=>reviewRequest(item.telegram_id,"approve");
+const no=document.createElement("button");
+no.className="danger";
+no.textContent="رفض";
+no.onclick=()=>reviewRequest(item.telegram_id,"reject");
+row.append(yes,no);
+box.appendChild(row);
+$("requestsList").appendChild(box);
+});
+}catch(error){showMessage("requestsList",error.message);}
 }
 
-async function claimDaily() {
-  try {
-    const data = await api("/api/daily", "POST", {});
-    showMessage("dailyMessage", data.message || "تم استلام المكافأة");
-    if (data.profile) updateProfile(data);
-  } catch(error) {
-    showMessage("dailyMessage", error.message);
-  }
+async function reviewRequest(id,action){
+try{
+const data=await api("/api/admin/review","POST",{telegram_id:id,action});
+showMessage("globalMessage",data.message||"تم تحديث الطلب");
+await loadRequests();
+}catch(error){showMessage("globalMessage",error.message);}
 }
 
-async function loadLeaderboard() {
-  try {
-    const data = await api("/api/leaderboard");
-    const list = data.leaderboard || data.players || data.data || [];
-    $("leaderboard").innerHTML = "";
-
-    if (!list.length) {
-      $("leaderboard").textContent = "لا يوجد لاعبون في القائمة حتى الآن.";
-      return;
-    }
-
-    list.forEach((player, index) => {
-      const div = document.createElement("div");
-      div.className = "player";
-      div.textContent = `${index+1}. ${player.first_name || player.username || "لاعب"} — ${player.points ?? 0} نقطة`;
-      $("leaderboard").appendChild(div);
-    });
-  } catch(error) {
-    $("leaderboard").textContent = error.message;
-  }
+async function createChallenge(){
+const username=$("friendUsername").value.trim().replace(/^@/,"");
+if(!username)return showMessage("globalMessage","اكتب اسم مستخدم صديقك");
+try{
+const data=await api("/api/challenge/create","POST",{username});
+challengeId=data.challenge_id;
+$("challengeBox").classList.remove("hidden");
+showMessage("challengeMessage",data.message||"تم إرسال التحدي");
+await refreshChallenge();
+}catch(error){showMessage("globalMessage",error.message);}
 }
 
-async function createChallenge() {
-  const username = $("friendUsername").value.trim().replace(/^@/, "");
-  if (!username) return showMessage("globalMessage", "اكتب اسم مستخدم صديقك");
-
-  try {
-    const data = await api("/api/challenge/create", "POST", {
-      username:username
-    });
-    challengeId = data.challenge_id || data.id || data.challenge?.id;
-    $("challengeBox").classList.remove("hidden");
-    showMessage("challengeMessage", data.message || "تم إرسال التحدي");
-    await refreshChallenge();
-  } catch(error) {
-    showMessage("globalMessage", error.message);
-  }
+async function acceptChallenge(){
+if(!challengeId)return;
+try{
+const data=await api("/api/challenge/accept","POST",{challenge_id:challengeId});
+showMessage("challengeMessage","تم قبول التحدي!");
+await refreshChallenge();
+}catch(error){showMessage("challengeMessage",error.message);}
 }
 
-async function acceptChallenge() {
-  if (!challengeId) return;
-  try {
-    const data = await api("/api/challenge/accept", "POST", {
-      challenge_id:challengeId
-    });
-    showMessage("challengeMessage", data.message || "تم قبول التحدي!");
-    await refreshChallenge();
-  } catch(error) {
-    showMessage("challengeMessage", error.message);
-  }
+async function declineChallenge(){
+if(!challengeId)return;
+try{
+const data=await api("/api/challenge/decline","POST",{challenge_id:challengeId});
+showMessage("challengeMessage",data.message||"تم رفض التحدي");
+$("challengeBox").classList.add("hidden");
+challengeId=null;
+}catch(error){showMessage("challengeMessage",error.message);}
 }
 
-async function declineChallenge() {
-  showMessage("challengeMessage", "يمكنك تجاهل التحدي أو إغلاقه من البوت.");
+async function refreshChallenge(){
+if(refreshing)return;
+refreshing=true;
+try{
+const body=challengeId?{challenge_id:challengeId}:{};
+const data=await api("/api/challenge/state","POST",body);
+const challenge=data.challenge;
+if(!challenge){
+$("challengeBox").classList.add("hidden");
+challengeId=null;
+return;
+}
+challengeId=challenge.id;
+$("challengeBox").classList.remove("hidden");
+const status=challenge.status||"pending";
+$("challengeStatus").textContent=
+status==="pending"?(challenge.pending_for_me?"صديقك أرسل لك تحديًا!":"بانتظار قبول الصديق"):
+status==="active"?"المباراة جارية":
+status==="won"?"انتهت المباراة":
+status==="draw"?"تعادل":
+status==="expired"?"انتهى وقت التحدي":
+status==="declined"?"تم رفض التحدي":status;
+
+$("challengeActions").classList.toggle("hidden",!challenge.pending_for_me);
+const myTurn=!!challenge.my_turn;
+const active=status==="active";
+$("challengeGuessInput").disabled=!active||!myTurn;
+$("challengeGuessBtn").disabled=!active||!myTurn;
+
+if(active){
+const end=challenge.expires_at;
+if(end){
+deadline=new Date(end).getTime();
+runTimer();
+}
+showMessage("challengeMessage",myTurn?"دورك الآن! أدخل تخمينك.":"انتظر دور صديقك...");
+}else{
+$("challengeGuessInput").disabled=true;
+$("challengeGuessBtn").disabled=true;
+if(status==="pending")showMessage("challengeMessage",challenge.pending_for_me?"اقبل التحدي للبدء.":"تم إرسال التحدي.");
+else showMessage("challengeMessage",status==="won"?"انتهت المباراة!":status==="draw"?"انتهت المباراة بالتعادل.":status==="expired"?"انتهى الوقت.":status==="declined"?"تم رفض التحدي.":"");
+}
+}catch(error){showMessage("challengeMessage",error.message);}
+finally{refreshing=false;}
 }
 
-async function refreshChallenge() {
-  if (refreshing) return;
-  refreshing = true;
-
-  try {
-    const body = challengeId ? {challenge_id:challengeId} : {};
-    const data = await api("/api/challenge/state", "POST", body);
-    const challenge = data.challenge || data;
-
-    if (!challenge || !challenge.id && !challenge.challenge_id) {
-      $("challengeBox").classList.add("hidden");
-      challengeId = null;
-      return;
-    }
-
-    challengeId = challenge.id || challenge.challenge_id;
-    $("challengeBox").classList.remove("hidden");
-
-    const status = challenge.status || "pending";
-    $("challengeStatus").textContent =
-      status === "pending" ? "بانتظار قبول الصديق" :
-      status === "active" ? "المباراة جارية" :
-      status === "won" ? "انتهت المباراة" :
-      status === "draw" ? "تعادل" :
-      status === "expired" ? "انتهى وقت التحدي" : status;
-
-    const accepted = status === "active";
-    $("challengeActions").classList.toggle("hidden", accepted || status !== "pending");
-
-    const myId = Number(profile?.telegram_id || tg?.initDataUnsafe?.user?.id);
-    const turnId = Number(challenge.turn_user_id || challenge.current_turn_id);
-    const myTurn = !turnId || turnId === myId;
-
-    $("challengeGuessInput").disabled = !accepted || !myTurn;
-    $("challengeGuessBtn").disabled = !accepted || !myTurn;
-
-    if (status === "active") {
-      const end = challenge.expires_at || challenge.deadline;
-      if (end) {
-        deadline = typeof end === "number" ? end * 1000 : new Date(end).getTime();
-        runTimer();
-      }
-      showMessage("challengeMessage",
-        myTurn ? "دورك الآن! أدخل تخمينك." : "انتظر دور صديقك...");
-    } else if (status !== "pending") {
-      $("challengeGuessInput").disabled = true;
-      $("challengeGuessBtn").disabled = true;
-      showMessage("challengeMessage", challenge.result_message || "انتهت المباراة");
-    }
-  } catch(error) {
-    showMessage("challengeMessage", error.message);
-  } finally {
-    refreshing = false;
-  }
+function runTimer(){
+if(challengeTimer)clearInterval(challengeTimer);
+const tick=()=>{
+if(!deadline)return;
+const remaining=Math.max(0,Math.floor((deadline-Date.now())/1000));
+$("timer").textContent=String(Math.floor(remaining/60)).padStart(2,"0")+":"+String(remaining%60).padStart(2,"0");
+if(remaining<=0){clearInterval(challengeTimer);refreshChallenge();}
+};
+tick();
+challengeTimer=setInterval(tick,1000);
 }
 
-function runTimer() {
-  if (challengeTimer) clearInterval(challengeTimer);
-
-  const tick = () => {
-    if (!deadline) return;
-    const remaining = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
-    const minutes = String(Math.floor(remaining / 60)).padStart(2,"0");
-    const seconds = String(remaining % 60).padStart(2,"0");
-    $("timer").textContent = `${minutes}:${seconds}`;
-
-    if (remaining <= 0) {
-      clearInterval(challengeTimer);
-      refreshChallenge();
-    }
-  };
-
-  tick();
-  challengeTimer = setInterval(tick, 1000);
+async function sendChallengeGuess(){
+const value=Number($("challengeGuessInput").value);
+if(!Number.isInteger(value)||value<1||value>100)return showMessage("challengeMessage","اكتب رقمًا من 1 إلى 100");
+$("challengeGuessBtn").disabled=true;
+try{
+const data=await api("/api/challenge/guess","POST",{challenge_id:challengeId,guess:value});
+$("challengeGuessInput").value="";
+showMessage("challengeMessage",data.message||"تم إرسال التخمين");
+await refreshChallenge();
+await loadLeaderboard();
+}catch(error){showMessage("challengeMessage",error.message);}
+finally{$("challengeGuessBtn").disabled=false;}
 }
 
-async function sendChallengeGuess() {
-  const value = Number($("challengeGuessInput").value);
-  if (!Number.isInteger(value) || value < 1 || value > 100) {
-    return showMessage("challengeMessage", "اكتب رقمًا من 1 إلى 100");
-  }
-
-  $("challengeGuessBtn").disabled = true;
-  try {
-    const data = await api("/api/challenge/guess", "POST", {
-      challenge_id:challengeId,
-      guess:value
-    });
-
-    $("challengeGuessInput").value = "";
-    showMessage("challengeMessage", data.message || data.result || "تم إرسال التخمين");
-    await refreshChallenge();
-  } catch(error) {
-    showMessage("challengeMessage", error.message);
-  } finally {
-    $("challengeGuessBtn").disabled = false;
-  }
-}
-
-if (tg) boot();
-else {
-  $("loading").textContent = "افتح GUESS ARENA من داخل بوت تيليجرام.";
-}
+if(tg)boot();
+else showMessage("loadingMessage","افتح GUESS ARENA من داخل بوت تيليجرام.");
 </script>
 </body>
 </html>
