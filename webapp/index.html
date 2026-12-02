@@ -103,11 +103,14 @@ async function acceptChallenge(){try{const d=await api('/api/challenge/accept',{
 async function refreshChallenge(){
  try{const d=await api('/api/challenge/state',challengeId?{challenge_id:challengeId}:{});const c=d.challenge;if(!c){$('acceptChallenge').classList.add('hidden');return;}
   challengeId=c.id;
-  if(c.status==='pending'){msg('challengeMsg',d.pending_for_me?'صديقك أرسل لك تحديًا. اضغط قبول!':'التحدي بانتظار قبول الصديق.');$('acceptChallenge').classList.toggle('hidden',!d.pending_for_me);$('challengeGame').classList.add('hidden');}
-  else if(c.status==='active'){$('acceptChallenge').classList.add('hidden');$('challengeGame').classList.remove('hidden');$('challengeGuessBtn').disabled=!c.my_turn;msg('turnMsg',c.my_turn?'دورك الآن!':'دور الخصم الآن.');challengeEnd=new Date(c.expires_at).getTime();runTimer();if(role==='owner'&&c.status==='active')$('createChallenge').disabled=true;}
-  else{ $('challengeGame').classList.add('hidden');$('createChallenge').disabled=false;msg('challengeMsg',c.status==='won'?(c.winner_id?'انتهى التحدي وتم تحديد الفائز 🏆':'انتهى التحدي'):'انتهى التحدي: '+c.status); }
- }catch(e){msg('challengeMsg',e.message);}
-}
+  if(c.status==='pending'){
+  const canAccept = role === 'friend';
+  msg('challengeMsg', canAccept
+    ? 'صديقك أرسل لك تحديًا. اضغط قبول!'
+    : 'التحدي بانتظار قبول الصديق.');
+  $('acceptChallenge').classList.toggle('hidden', !canAccept);
+  $('challengeGame').classList.add('hidden');
+  }
 function runTimer(){clearInterval(timerHandle);timerHandle=setInterval(()=>{let s=Math.max(0,Math.floor((challengeEnd-Date.now())/1000));$('timer').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');if(s<=0){clearInterval(timerHandle);refreshChallenge();}},1000);}
 async function challengeGuess(){const v=$('challengeGuess').value;if(!v)return;$('challengeGuessBtn').disabled=true;try{const d=await api('/api/challenge/guess',{challenge_id:challengeId,guess:v});msg('challengeMsg',d.message);$('challengeGuess').value='';if(d.won){stats({points:Number($('points').textContent)+13,xp:Number($('xp').textContent)+100});}await refreshChallenge();}catch(e){msg('challengeMsg',e.message);}finally{$('challengeGuessBtn').disabled=false;}}
 if(tg)boot();else{$('loading').textContent='افتح التطبيق من داخل بوت تيليجرام.';}
