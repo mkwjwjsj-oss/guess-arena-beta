@@ -158,6 +158,7 @@ def init_db():
             cur.execute("""INSERT INTO beta_shop_items(id,name,description,price,duration_hours,uses)
                            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""", item)
         
+        
         # Upgrade legacy access tables safely.
         cur.execute("""
             ALTER TABLE beta_friend_access
@@ -204,6 +205,7 @@ def init_db():
         """)
 
         conn.commit()
+
 
         cur.execute("ALTER TABLE beta_friend_access ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending'")
         cur.execute("ALTER TABLE beta_friend_access ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()")
