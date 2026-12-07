@@ -1139,4 +1139,4 @@ async def requests_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("هذه الميزة للمالك فقط.")
         return
     with db() as conn, conn.cursor() as cur:
-        cur.execute("SELECT telegram_id,username,
+        cur.execute("""SELECT telegram_id, userna
