@@ -1133,10 +1133,25 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "تم تسجيل طلبك للنسخة التجريبية. انتظر موافقة المالك."
         )
 
-
 async def requests_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         await update.message.reply_text("هذه الميزة للمالك فقط.")
         return
+
     with db() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT telegram_id, userna
+        cur.execute("SELECT telegram_id, username, display_name FROM beta_access WHERE status = 'pending' ORDER BY requested_at")
+        rows = cur.fetchall()
+
+    if not rows:
+        await update.message.reply_text("لا توجد طلبات معلقة.")
+        return
+
+    for r in rows:
+        await update.message.reply_text(
+            f"طلب جديد\nID: {r['telegram_id']}\n@{r.get('username') or 'بدون اسم'}\n{r.get('display_name') or ''}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("قبول", callback_data=f"approve:{r['telegram_id']}"),
+                InlineKeyboardButton("رفض", callback_data=f"reject:{r['telegram_id']}")
+            ]])
+        )
+
