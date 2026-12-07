@@ -100,5 +100,15 @@ async function adminEndTournament(){try{await api('/api/admin/tournament/end','P
 async function adminPlayers(){try{const r=await api('/api/admin/players');document.getElementById('adminPlayersBox').innerHTML=r.players.map(p=>`<div class="item"><span>${esc(p.display_name||p.username||p.telegram_id)}<br><small>ID ${p.telegram_id} • ${p.access_status||'—'} • ${p.is_banned?'محظور':''}</small></span><b>${p.points} نقطة</b></div>`).join('')}catch(e){note(e.message,true)}}
 async function adminRequests(){try{const r=await api('/api/admin/requests');document.getElementById('adminRequests').innerHTML='<h3>طلبات الدخول</h3>'+(r.requests.map(p=>`<div class="item"><span>${esc(p.display_name||p.username||p.telegram_id)}<br><small>${p.telegram_id}</small></span><span><button onclick="review(${p.telegram_id},true)">قبول</button> <button class="danger" onclick="review(${p.telegram_id},false)">رفض</button></span></div>`).join('')||'لا توجد طلبات معلقة.')}catch(e){}}
 async function review(id,approve){try{await api('/api/admin/review','POST',{telegram_id:id,approve});adminRequests()}catch(e){note(e.message,true)}}
+window.addEventListener('error', function(e) {
+  document.getElementById('status').textContent =
+    'JavaScript Error: ' + e.message;
+});
+
+window.addEventListener('unhandledrejection', function(e) {
+  document.getElementById('status').textContent =
+    'Promise Error: ' + e.reason;
+});
+
 boot();
 </script></body></html>
