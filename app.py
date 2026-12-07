@@ -157,8 +157,54 @@ def init_db():
         for item in items:
             cur.execute("""INSERT INTO beta_shop_items(id,name,description,price,duration_hours,uses)
                            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""", item)
-        # Upgrade legacy beta_friend_access tables before copying old access requests.
-        # CREATE TABLE IF NOT EXISTS does not add columns to an already-existing table.
+        
+        # Upgrade legacy access tables safely.
+        cur.execute("""
+            ALTER TABLE beta_friend_access
+            ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending'
+        """)
+        cur.execute("""
+            ALTER TABLE beta_friend_access
+            ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()
+        """)
+
+        cur.execute("""
+            ALTER TABLE beta_access
+            ADD COLUMN IF NOT EXISTS display_name TEXT
+        """)
+
+        cur.execute("""
+            UPDATE beta_access
+            SET display_name = ''
+            WHERE display_name IS NULL
+        """)
+
+        cur.execute("""
+            ALTER TABLE beta_access
+            ALTER COLUMN display_name SET DEFAULT ''
+        """)
+
+        cur.execute("""
+            INSERT INTO beta_access
+                (telegram_id, username, display_name, status, requested_at)
+            SELECT
+                fa.telegram_id,
+                fa.username,
+                COALESCE(
+                    NULLIF(BTRIM(bp.display_name), ''),
+                    NULLIF(BTRIM(fa.username), ''),
+                    'Player ' || fa.telegram_id::TEXT
+                ),
+                COALESCE(fa.status, 'pending'),
+                COALESCE(fa.created_at, NOW())
+            FROM beta_friend_access AS fa
+            LEFT JOIN beta_profiles AS bp
+                ON bp.telegram_id = fa.telegram_id
+            ON CONFLICT (telegram_id) DO NOTHING
+        """)
+
+        conn.commit()
+
         cur.execute("ALTER TABLE beta_friend_access ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending'")
         cur.execute("ALTER TABLE beta_friend_access ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()")
         cur.execute("""INSERT INTO beta_access(telegram_id,username,status,requested_at)
