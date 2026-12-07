@@ -1078,19 +1078,60 @@ def admin_tournament_end():
 
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
-    if uid == OWNER_ID:
-        keyboard = [[InlineKeyboardButton("فتح GUESS ARENA BETA", web_app=WebAppInfo(url=WEBAPP_URL))]] if WEBAPP_URL else []
-        await update.message.reply_text("لوحة GUESS ARENA BETA جاهزة.", reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None)
+    telegram_user = update.effective_user
+    uid = telegram_user.id
+
+    if not WEBAPP_URL:
+        await update.message.reply_text(
+            "رابط اللعبة غير مضبوط حاليًا. يرجى إبلاغ المالك بإضافة WEBAPP_URL في إعدادات الاستضافة."
+        )
         return
+
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "فتح GUESS ARENA BETA",
+            web_app=WebAppInfo(url=WEBAPP_URL)
+        )
+    ]])
+
+    if uid == OWNER_ID:
+        await update.message.reply_text(
+            "لوحة GUESS ARENA BETA جاهزة.",
+            reply_markup=keyboard
+        )
+        return
+
     with db() as conn, conn.cursor() as cur:
-        cur.execute("""INSERT INTO beta_access(telegram_id,username,display_name,status)
-                       VALUES(%s,%s,%s,'pending')
-                       ON CONFLICT(telegram_id) DO UPDATE SET username=EXCLUDED.username,
-                       display_name=EXCLUDED.display_name""",
-                    (uid, update.effective_user.username, update.effective_user.full_name))
+        cur.execute(
+            """INSERT INTO beta_access(telegram_id, username, display_name, status)
+               VALUES(%s, %s, %s, 'pending')
+               ON CONFLICT(telegram_id) DO UPDATE SET
+                   username=EXCLUDED.username,
+                   display_name=EXCLUDED.display_name""",
+            (uid, telegram_user.username, telegram_user.full_name)
+        )
+        cur.execute(
+            "SELECT status FROM beta_access WHERE telegram_id=%s",
+            (uid,)
+        )
+        access = cur.fetchone()
         conn.commit()
-    await update.message.reply_text("تم تسجيل طلبك للنسخة التجريبية. انتظر موافقة المالك.")
+
+    status = access["status"] if access else "pending"
+
+    if status == "approved":
+        await update.message.reply_text(
+            "تمت الموافقة على حسابك. تقدر تدخل اللعبة من الزر التالي:",
+            reply_markup=keyboard
+        )
+    elif status == "rejected":
+        await update.message.reply_text(
+            "تم رفض طلب دخولك للنسخة التجريبية. تواصل مع المالك إذا كنت تعتقد أن هذا خطأ."
+        )
+    else:
+        await update.message.reply_text(
+            "تم تسجيل طلبك للنسخة التجريبية. انتظر موافقة المالك."
+        )
 
 
 async def requests_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1098,57 +1139,4 @@ async def requests_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("هذه الميزة للمالك فقط.")
         return
     with db() as conn, conn.cursor() as cur:
-        cur.execute("SELECT telegram_id,username,display_name FROM beta_access WHERE status='pending' ORDER BY requested_at")
-        rows = cur.fetchall()
-    if not rows:
-        await update.message.reply_text("لا توجد طلبات معلقة.")
-        return
-    for r in rows:
-        await update.message.reply_text(
-            f"طلب جديد\nID: {r['telegram_id']}\n@{r.get('username') or 'بدون اسم'}\n{r.get('display_name') or ''}",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("قبول", callback_data=f"approve:{r['telegram_id']}"),
-                InlineKeyboardButton("رفض", callback_data=f"reject:{r['telegram_id']}")
-            ]]))
-
-
-async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    if q.from_user.id != OWNER_ID:
-        await q.edit_message_text("هذه الصلاحية للمالك فقط.")
-        return
-    action, uid_text = q.data.split(":", 1)
-    status = "approved" if action == "approve" else "rejected"
-    with db() as conn, conn.cursor() as cur:
-        cur.execute("""UPDATE beta_access SET status=%s,reviewed_at=NOW(),reviewed_by=%s
-                       WHERE telegram_id=%s""", (status, OWNER_ID, int(uid_text)))
-        conn.commit()
-    await q.edit_message_text("تم قبول الحساب." if status == "approved" else "تم رفض الطلب.")
-
-
-def run_bot():
-    import asyncio
-    try:
-        asyncio.set_event_loop(asyncio.new_event_loop())
-        bot = Application.builder().token(BOT_TOKEN).build()
-        bot.add_handler(CommandHandler("start", start_cmd))
-        bot.add_handler(CommandHandler("requests", requests_cmd))
-        bot.add_handler(CallbackQueryHandler(review_callback, pattern=r"^(approve|reject):"))
-        bot.run_polling(drop_pending_updates=True, stop_signals=None)
-    except Exception:
-        log.exception("Telegram bot stopped")
-
-
-def run_flask():
-    app.run(host="0.0.0.0", port=PORT, use_reloader=False, threaded=True)
-
-
-def main():
-    init_db()
-    threading.Thread(target=run_flask, daemon=True).start()
-    run_bot()
-
-
-if __name__ == "__main__":
-    main()
+        cur.execute("SELECT telegram_id,username,
