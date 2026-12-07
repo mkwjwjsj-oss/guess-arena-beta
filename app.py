@@ -157,9 +157,15 @@ def init_db():
         for item in items:
             cur.execute("""INSERT INTO beta_shop_items(id,name,description,price,duration_hours,uses)
                            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""", item)
+        # Upgrade legacy beta_friend_access tables before copying old access requests.
+        # CREATE TABLE IF NOT EXISTS does not add columns to an already-existing table.
+        cur.execute("ALTER TABLE beta_friend_access ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending'")
+        cur.execute("ALTER TABLE beta_friend_access ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW()")
         cur.execute("""INSERT INTO beta_access(telegram_id,username,status,requested_at)
-                       SELECT telegram_id, username, COALESCE(status,'pending'), COALESCE(created_at,NOW())
-                       FROM beta_friend_access
+                       SELECT fa.telegram_id, fa.username,
+                              COALESCE(fa.status,'pending'),
+                              COALESCE(fa.created_at,NOW())
+                       FROM beta_friend_access AS fa
                        ON CONFLICT(telegram_id) DO NOTHING""")
         conn.commit()
 
