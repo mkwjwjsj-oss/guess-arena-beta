@@ -1155,3 +1155,127 @@ async def requests_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]])
         )
 
+# =========================
+# معالجة قبول ورفض الطلبات
+# =========================
+
+async def review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+
+    if query is None:
+        return
+
+    if query.from_user.id != OWNER_ID:
+        await query.answer("هذه الميزة للمالك فقط.", show_alert=True)
+        return
+
+    parts = (query.data or "").split(":", 1)
+
+    if len(parts) != 2 or parts[0] not in ("approve", "reject"):
+        await query.answer("الطلب غير صالح.", show_alert=True)
+        return
+
+    try:
+        telegram_id = int(parts[1])
+    except ValueError:
+        await query.answer("رقم الحساب غير صالح.", show_alert=True)
+        return
+
+    new_status = "approved" if parts[0] == "approve" else "rejected"
+
+    with db() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE beta_access
+            SET status = %s,
+                reviewed_at = NOW(),
+                reviewed_by = %s
+            WHERE telegram_id = %s
+            """,
+            (new_status, OWNER_ID, telegram_id)
+        )
+        changed = cur.rowcount
+        conn.commit()
+
+    if changed == 0:
+        await query.answer("لم يتم العثور على الطلب.", show_alert=True)
+        return
+
+    await query.answer("تم تحديث حالة الطلب.")
+
+    try:
+        if new_status == "approved":
+            await context.bot.send_message(
+                chat_id=telegram_id,
+                text="تمت الموافقة على طلبك! أرسل /start لفتح اللعبة."
+            )
+        else:
+            await context.bot.send_message(
+                chat_id=telegram_id,
+                text="تم رفض طلب دخولك للنسخة التجريبية."
+            )
+    except Exception:
+        log.exception("Could not notify player %s", telegram_id)
+
+    await query.edit_message_text(
+        f"تم {'قبول' if new_status == 'approved' else 'رفض'} اللاعب {telegram_id}."
+    )
+
+
+# =========================
+# تشغيل موقع اللعبة Flask
+# =========================
+
+def run_web():
+    app.run(
+        host="0.0.0.0",
+        port=PORT,
+        debug=False,
+        use_reloader=False,
+        threaded=True
+    )
+
+
+# =========================
+# تشغيل GUESS ARENA BETA
+# =========================
+
+def main():
+    log.info("Initializing database...")
+
+    init_db()
+
+    log.info("Starting web server...")
+
+    web_thread = threading.Thread(
+        target=run_web,
+        name="guess-arena-web",
+        daemon=True
+    )
+    web_thread.start()
+
+    log.info("Building Telegram application...")
+
+    telegram_app = Application.builder().token(BOT_TOKEN).build()
+
+    telegram_app.add_handler(
+        CommandHandler("start", start_cmd)
+    )
+
+    telegram_app.add_handler(
+        CommandHandler("requests", requests_cmd)
+    )
+
+    telegram_app.add_handler(
+        CallbackQueryHandler(review_callback)
+    )
+
+    log.info("GUESS ARENA BETA is starting...")
+
+    telegram_app.run_polling(
+        drop_pending_updates=False
+    )
+
+
+if __name__ == "__main__":
+    main()
