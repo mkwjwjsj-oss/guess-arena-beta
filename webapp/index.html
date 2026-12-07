@@ -45,8 +45,21 @@ nav{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin:12px 0}nav b
 <div class="card"><div class="actions"><button class="gold" onclick="daily()">🎁 المكافأة اليومية</button><button class="secondary" onclick="refreshAll()">تحديث الحساب</button></div><div id="notice" class="muted center"></div></div>
 </div></div>
 <script>
-const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
-const headers={'Content-Type':'application/json','X-Telegram-Init-Data':tg?.initData||''};
+const tg = window.Telegram?.WebApp;
+
+document.getElementById('status').textContent =
+  'Telegram: ' + (tg ? 'موجود' : 'غير موجود') +
+  ' | initData: ' + (tg?.initData ? 'وصلت البيانات' : 'فارغة');
+
+tg?.ready();
+tg?.expand();
+
+const headers = {
+  'Content-Type': 'application/json',
+  'X-Telegram-Init-Data': tg?.initData || ''
+};
+
+let me = null, gameActive = false, challenge = null, timerHandle = null;
 let me=null, gameActive=false, challenge=null, timerHandle=null;
 async function api(path,method='GET',data=null){const r=await fetch(path,{method,headers,...(data?{body:JSON.stringify(data)}:{})});let j={};try{j=await r.json()}catch{}if(!r.ok||j.ok===false)throw Error(j.error||'حدث خطأ');return j}
 function note(t,bad=false){const e=document.getElementById('notice');e.textContent=t;e.className=bad?'muted center bad':'muted center good'}
