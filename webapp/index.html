@@ -65,8 +65,47 @@ async function api(path,method='GET',data=null){const r=await fetch(path,{method
 function note(t,bad=false){const e=document.getElementById('notice');e.textContent=t;e.className=bad?'muted center bad':'muted center good'}
 function show(id){document.querySelectorAll('.section').forEach(x=>x.classList.remove('active'));document.getElementById(id)?.classList.add('active');if(id==='teams')loadTeams();if(id==='tournaments')loadTournaments();if(id==='shop')loadShop();if(id==='inventory')loadInventory();if(id==='rank')loadRank();if(id==='history')loadHistory();if(id==='seasons')loadSeasons();if(id==='admin')adminRequests()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function updateProfile(p){document.getElementById('points').textContent=p.points??0;document.getElementById('xp').textContent=p.xp??0;document.getElementById('level').textContent=p.level??(Math.floor((p.xp||0)/500)+1)}
-async function boot(){try{if(!headers['X-Telegram-Init-Data'])throw Error('افتح اللعبة من زر البوت داخل تيليجرام.');const s=await api('/api/session');if(s.needs_approval){document.getElementById('status').innerHTML='<h2>طلب الدخول</h2><p>حسابك بحاجة لموافقة المالك.</p><button onclick="requestAccess()">إرسال طلب الانضمام</button>';return}me=s.user;document.getElementById('status').classList.add('hidden');document.getElementById('app').classList.remove('hidden');document.getElementById('welcome').textContent='أهلًا، '+(me.first_name||'لاعب')+' 🇯🇴';if(s.owner)document.getElementById('adminTab').classList.remove('hidden');updateProfile(s.profile);await refreshAll();setInterval(refreshChallenge,3500)}catch(e){document.getElementById('status').textContent=e.message}}
+function updateProfile(p){document.getElementById('points').textContent=p.points??0;document.getElementById('xp').textContent=p.xp??0;document.getElementById('level').textContent=p.level??(Math.floor((async function boot(){
+  const status = document.getElementById('status');
+
+  status.textContent = '1. JavaScript يعمل';
+
+  status.textContent += ' | Telegram: ' +
+    (window.Telegram?.WebApp ? 'موجود' : 'غير موجود');
+
+  status.textContent += ' | initData: ' +
+    (window.Telegram?.WebApp?.initData ? 'موجودة' : 'فارغة');
+
+  try {
+    status.textContent += ' | جاري إرسال الطلب...';
+
+    const s = await api('/api/session');
+
+    status.textContent = JSON.stringify(s);
+
+    if(s.needs_approval){
+      status.innerHTML =
+        '<h2>طلب الدخول</h2><p>حسابك بحاجة لموافقة المالك.</p><button onclick="requestAccess()">إرسال طلب الانضمام</button>';
+      return;
+    }
+
+    me = s.user;
+    status.classList.add('hidden');
+    document.getElementById('app').classList.remove('hidden');
+
+    document.getElementById('welcome').textContent =
+      'أهلًا، ' + (me.first_name || 'لاعب') + ' 🇯🇴';
+
+    if(s.owner) document.getElementById('adminTab').classList.remove('hidden');
+
+    updateProfile(s.profile);
+    await refreshAll();
+    setInterval(refreshChallenge, 3500);
+
+  } catch(e) {
+    status.textContent = 'خطأ التحقق: ' + e.message;
+  }
+}try{if(!headers['X-Telegram-Init-Data'])throw Error('افتح اللعبة من زر البوت داخل تيليجرام.');const s=await api('/api/session');if(s.needs_approval){document.getElementById('status').innerHTML='<h2>طلب الدخول</h2><p>حسابك بحاجة لموافقة المالك.</p><button onclick="requestAccess()">إرسال طلب الانضمام</button>';return}me=s.user;document.getElementById('status').classList.add('hidden');document.getElementById('app').classList.remove('hidden');document.getElementById('welcome').textContent='أهلًا، '+(me.first_name||'لاعب')+' 🇯🇴';if(s.owner)document.getElementById('adminTab').classList.remove('hidden');updateProfile(s.profile);await refreshAll();setInterval(refreshChallenge,3500)}catch(e){document.getElementById('status').textContent=e.message}}
 async function requestAccess(){try{await api('/api/join/request','POST',{});document.getElementById('status').textContent='تم إرسال طلبك. انتظر موافقة المالك.'}catch(e){note(e.message,true)}}
 async function refreshAll(){try{const p=await api('/api/profile');updateProfile(p.profile)}catch(e){note(e.message,true)}}
 async function startGame(){try{await api('/api/game/start','POST',{});gameActive=true;document.getElementById('gameBox').classList.remove('hidden');document.getElementById('gameMsg').textContent='تم بدء اللعبة!';document.getElementById('tries').textContent='6 محاولات متبقية';document.getElementById('guess').value=''}catch(e){note(e.message,true)}}
