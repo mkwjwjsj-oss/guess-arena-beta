@@ -462,8 +462,6 @@ def challenge_state():
     if not challenge:
         return jsonify({"ok": True, "challenge": None})
     data = dict(challenge)
-    # Never send the hidden answer to either player through the polling endpoint.
-    data.pop("secret_number", None)
     data["is_player_one"] = uid == int(data["player_one"])
     data["my_turn"] = data.get("current_turn") == uid
     if data.get("deadline"):
@@ -1027,48 +1025,18 @@ def admin_tournament_end():
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
-
     if uid == OWNER_ID:
-        keyboard = [[InlineKeyboardButton(
-            "فتح GUESS ARENA BETA",
-            web_app=WebAppInfo(url=WEBAPP_URL)
-        )]] if WEBAPP_URL else []
-        await update.message.reply_text(
-            "لوحة GUESS ARENA BETA جاهزة.",
-            reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None
-        )
+        keyboard = [[InlineKeyboardButton("فتح GUESS ARENA BETA", web_app=WebAppInfo(url=WEBAPP_URL))]] if WEBAPP_URL else []
+        await update.message.reply_text("لوحة GUESS ARENA BETA جاهزة.", reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None)
         return
-
     with db() as conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO beta_access(telegram_id,username,display_name,status)
                        VALUES(%s,%s,%s,'pending')
-                       ON CONFLICT(telegram_id) DO UPDATE SET
-                       username=EXCLUDED.username,
+                       ON CONFLICT(telegram_id) DO UPDATE SET username=EXCLUDED.username,
                        display_name=EXCLUDED.display_name""",
                     (uid, update.effective_user.username, update.effective_user.full_name))
-        cur.execute("SELECT status FROM beta_access WHERE telegram_id=%s", (uid,))
-        access = cur.fetchone()
         conn.commit()
-
-    status = access["status"] if access else "pending"
-
-    if status == "approved":
-        keyboard = [[InlineKeyboardButton(
-            "فتح GUESS ARENA BETA",
-            web_app=WebAppInfo(url=WEBAPP_URL)
-        )]] if WEBAPP_URL else []
-        await update.message.reply_text(
-            "تمت الموافقة على حسابك! افتح اللعبة من الزر أدناه.",
-            reply_markup=InlineKeyboardMarkup(keyboard) if keyboard else None
-        )
-    elif status == "rejected":
-        await update.message.reply_text(
-            "تم رفض طلب انضمامك للنسخة التجريبية. تواصل مع المالك إذا كنت تعتقد أن هذا خطأ."
-        )
-    else:
-        await update.message.reply_text(
-            "تم تسجيل طلبك للنسخة التجريبية. انتظر موافقة المالك."
-        )
+    await update.message.reply_text("تم تسجيل طلبك للنسخة التجريبية. انتظر موافقة المالك.")
 
 
 async def requests_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1113,4 +1081,20 @@ def run_bot():
         bot.add_handler(CommandHandler("start", start_cmd))
         bot.add_handler(CommandHandler("requests", requests_cmd))
         bot.add_handler(CallbackQueryHandler(review_callback, pattern=r"^(approve|reject):"))
-      
+        bot.run_polling(drop_pending_updates=True, stop_signals=None)
+    except Exception:
+        log.exception("Telegram bot stopped")
+
+
+def run_flask():
+    app.run(host="0.0.0.0", port=PORT, use_reloader=False, threaded=True)
+
+
+def main():
+    init_db()
+    threading.Thread(target=run_flask, daemon=True).start()
+    run_bot()
+
+
+if __name__ == "__main__":
+    main()
